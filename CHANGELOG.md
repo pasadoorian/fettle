@@ -60,6 +60,9 @@ the [issue index](docs/issues.md). The CLI is still standard-library only with P
 - The boot group reads the RHEL and Fedora grub2 layout with Boot Loader Specification
   entries, which EL hosts reported as not applicable. A populated `/boot` with no
   reachable configuration is blind; only an empty or absent `/boot` is not applicable.
+- The README explains how to run the experimental `fettle web` from a checkout: a
+  separate virtual environment for NiceGUI and a shell alias that points the launcher at
+  it through `FETTLE_PYTHON`.
 
 ## [1.21.0] — maintenance correctness and experimental build review
 
