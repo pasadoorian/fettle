@@ -42,6 +42,11 @@ from . import HIGH, MEDIUM, CheckResult, Finding, is_directory, is_regular_file
 LOADERS = (
     ("grub", "boot/grub/grub.cfg",
      ("boot/grub/grub.cfg",), ("etc/default/grub", "etc/grub.d")),
+    # The RHEL/Fedora layout: grub2 in /boot/grub2, with Boot Loader Specification
+    # entries in /boot/loader/entries and no loader.conf. It was missing, so every EL
+    # host reported this group "not applicable" (2026-12 review).
+    ("grub2", "boot/grub2/grub.cfg",
+     ("boot/grub2/grub.cfg", "boot/loader/entries"), ("etc/default/grub", "etc/grub.d")),
     ("grub (EFI)", "boot/efi/EFI/grub/grub.cfg",
      ("boot/efi/EFI/grub/grub.cfg",), ()),
     ("systemd-boot", "boot/loader/loader.conf",
@@ -78,13 +83,33 @@ def run(backend, ctx) -> CheckResult:
             _each(ctx.root / rel, label, res, generated=False, backend=backend)
 
     if not found_any:
-        res.na = ("no bootloader configuration was found — this is normal in a "
-                  "container, and on a host it means the boot chain lives somewhere "
-                  "this check does not know about")
+        if _boot_populated(ctx.root):
+            # Not "not applicable": a host has a boot chain, and this check could not
+            # reach its configuration. On EL /boot/grub2 is usually 0700, so an
+            # unprivileged run cannot even see that grub.cfg exists.
+            res.blind.append(("boot loader configuration",
+                              "/boot has contents, but no grub, grub2, systemd-boot or "
+                              "rEFInd configuration could be found or reached there. "
+                              "Run as root; if it is still missing, the boot chain lives "
+                              "somewhere this check does not know about", ""))
+            _secure_boot(ctx, res)
+            return res
+        res.na = ("no bootloader configuration and an empty or absent /boot, which is "
+                  "normal in a container")
         return res
 
     _secure_boot(ctx, res)
     return res
+
+
+def _boot_populated(root) -> bool:
+    """Whether ``/boot`` has anything in it, counting one we may not list as yes."""
+    try:
+        return any((root / "boot").iterdir())
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _each(target, label: str, res: CheckResult, *, generated: bool, backend=None) -> None:

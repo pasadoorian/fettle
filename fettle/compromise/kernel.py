@@ -218,8 +218,47 @@ def _cgroup_census(root: Path) -> tuple[set[int], int]:
         except OSError:
             continue
         files += 1
-        pids.update(int(x) for x in body.split() if x.isdigit())
+        # 0 is not a process. cgroup.procs prints a task outside the reader's PID
+        # namespace as 0, and every one of them is absent from /proc, so a run in a
+        # PID namespace that shares the host's cgroup tree reported "1 process(es)
+        # hidden from /proc: 0" as Critical. Measured in an unshare PID namespace:
+        # /proc listed 1, 6 and 7, the census added 0.
+        pids.update(n for x in body.split() if x.isdigit() and (n := int(x)) != 0)
     return pids, files
+
+
+#: hidepid values that hide other users' processes from a listing of /proc.
+#: 1 / noaccess still lists them; 2 / invisible and 4 / ptraceable do not.
+_HIDING = frozenset({"2", "invisible", "4", "ptraceable"})
+
+
+def _proc_hides_others(root: Path) -> str:
+    """The ``hidepid`` value if /proc hides other users' processes from us, else "".
+
+    Read from this process's own mountinfo, so it is the /proc this process sees,
+    including one a systemd unit narrowed with ``ProtectProc=``. Root is exempt (it may
+    ptrace anything), and so is a member of the ``gid=`` group the mount names.
+    """
+    if os.geteuid() == 0:
+        return ""
+    try:
+        lines = (root / "proc/self/mountinfo").read_text().splitlines()
+    except OSError:
+        return ""
+    hidepid, gid = "", None
+    for line in lines:                  # the last /proc mount is the one on top
+        fields = line.split()
+        if len(fields) < 5 or fields[4] != "/proc" or " - " not in line:
+            continue
+        opts = dict(o.split("=", 1) if "=" in o else (o, "")
+                    for o in line.split(" - ", 1)[1].split()[-1].split(","))
+        hidepid, gid = opts.get("hidepid", ""), opts.get("gid")
+    if hidepid not in _HIDING:
+        return ""
+    if gid is not None and gid.isdigit() and (
+            int(gid) == os.getegid() or int(gid) in os.getgroups()):
+        return ""
+    return hidepid
 
 
 def _hidden_processes(ctx, res: CheckResult) -> None:
@@ -251,6 +290,19 @@ def _hidden_processes(ctx, res: CheckResult) -> None:
         res.blind.append(("hidden processes",
                           "no cgroup hierarchy at /sys/fs/cgroup, so /proc could not "
                           "be cross-checked against a second kernel interface", ""))
+        return
+
+    hidepid = _proc_hides_others(root)
+    if hidepid:
+        # Measured in a PID namespace with /proc mounted hidepid=2 and the check run as
+        # uid 1000: the namespace's root-owned processes were missing from the listing,
+        # cgroup.procs still named them, and they came out as a Critical
+        # "hidden-process". That is the mount option doing its job, not a rootkit.
+        res.blind.append(("hidden processes",
+                          f"/proc is mounted with hidepid={hidepid}, so an unprivileged "
+                          "listing omits other users' processes and cannot be compared "
+                          "with the cgroup census; run as root to make the comparison",
+                          ""))
         return
 
     listed = _proc_listing(root)

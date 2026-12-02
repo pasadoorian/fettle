@@ -90,6 +90,99 @@ def is_regular_file(path) -> bool:
         return False
 
 
+def resolve_in_root(root, path):
+    """Where *path* leads, with every link resolved inside *root*, or None.
+
+    An absolute link target is read relative to *root*, the way it would be on the
+    machine being examined, so a scratch ``--root`` tree resolves its own
+    ``/var/lib/...`` and not the host's. Any component may be a link
+    (``/nix/var/nix/profiles/default`` is one). None for a loop or a link that climbs
+    out of *root*. The result may not exist; the caller asks.
+    """
+    import os
+    from pathlib import Path
+
+    root = Path(root)
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError:
+        return None
+    pending = list(rel.parts)
+    current = root
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if current == root:
+                return None
+            current = current.parent
+            continue
+        candidate = current / part
+        try:
+            is_link = os.path.islink(candidate)
+        except OSError:                  # pragma: no cover
+            return None
+        if not is_link:
+            current = candidate
+            continue
+        hops += 1
+        if hops > 40:                    # the kernel's own limit (ELOOP)
+            return None
+        try:
+            target = os.readlink(candidate)
+        except OSError:
+            return None
+        if target.startswith("/"):
+            current = root
+            target = target.lstrip("/")
+        pending = list(Path(target).parts) + pending
+    return current
+
+
+def followed_file(root, path, *, skip_dirs=()):
+    """The regular file *path* stands for, following a symlink, or None.
+
+    Every startup directory used to drop symlinks on the grounds that each pointed at
+    something "examined here anyway". True for ``systemctl enable`` links and for
+    ``/dev/null`` masks, not for ``systemctl link``, which puts a link in
+    ``/etc/systemd/system`` to a unit file anywhere on disk, and systemd loads it.
+    Measured on wopr: of 11 top-level unit links in ``/etc/systemd/system``, 7 point into
+    ``/usr/lib/systemd/system``, 2 to ``/dev/null`` and 2 (``nix-daemon.service`` and
+    ``.socket``) into ``/nix/var/nix/profiles/default/...``, and those two had never been
+    examined. A ``/etc/profile.d/x.sh -> /dev/shm/x.sh`` was invisible the same way.
+
+    The target is what gets judged, its ownership included: a package-owned link that
+    was re-pointed at an unowned file is the case worth catching. Returns None for a
+    regular file's absence, a dangling link, a mask (``/dev/null``), and a link whose
+    target sits directly in one of *skip_dirs* (relative to *root*), which is examined
+    there already.
+    """
+    from pathlib import Path
+
+    root = Path(root)
+    if is_regular_file(path):
+        return Path(path)
+    target = resolve_in_root(root, path)
+    if target is None or not is_regular_file(target):
+        return None                      # dangling, a loop, /dev/null, or a directory
+    if any(target.parent == root / rel for rel in skip_dirs):
+        return None
+    return target
+
+
+def followed_files(root, paths, *, skip_dirs=()):
+    """:func:`followed_file` over *paths*, in order, without duplicates."""
+    seen, out = set(), []
+    for path in paths:
+        target = followed_file(root, path, skip_dirs=skip_dirs)
+        if target is not None and target not in seen:
+            seen.add(target)
+            out.append(target)
+    return out
+
+
 def disabled(cfg) -> set[str]:
     """Group names switched off via ``[compromise] disable_checks``.
 
