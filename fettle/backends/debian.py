@@ -665,13 +665,22 @@ class DebianBackend(PackageBackend):
                 out.note("would run: apt-get autoremove -y")
             elif ctx.confirm("remove these now (apt-get autoremove)?"):
                 before = self.installed_packages(ctx)
+                failed_before = len(ctx.failed_commands)
                 ctx.execute(["apt-get", "autoremove", "-y"])
-                gone = before - self.installed_packages(ctx) if before else set()
-                # The preview is normally exact here — autoremove removes what it said
-                # it would — but reporting the measured set keeps every removal path
-                # answering the same question: what actually went?
-                out.summary_add(f"{len(gone) or len(removable)} unused "
-                                "dependency(ies) autoremoved")
+                failed = len(ctx.failed_commands) > failed_before
+                # Only the measured set is ever claimed. This used to fall back to the
+                # preview count whenever the measurement was empty, so an autoremove
+                # that failed outright (dpkg locked by unattended-upgrades, exit 100)
+                # still reported "5 unused dependency(ies) autoremoved". A failure is
+                # reported by actions.run; this line says only what went.
+                if before:
+                    gone = before - self.installed_packages(ctx)
+                    if gone or not failed:
+                        out.summary_add(f"{len(gone)} unused dependency(ies) autoremoved")
+                elif not failed:
+                    out.summary_add(f"apt-get autoremove finished; {len(removable)} "
+                                    "were listed for removal (the installed set could "
+                                    "not be listed, so the result was not measured)")
         return Result()
 
     def _autoremove_preview(self, ctx: Context) -> list[str]:

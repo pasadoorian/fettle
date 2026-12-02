@@ -161,8 +161,12 @@ class Context:
         # Remember what failed. Tracked centrally rather than at each call site so a
         # backend cannot forget: QA found a clean blocked by a permission error still
         # signing off green, because nothing above the individual command knew.
+        # actions.run reads this after every handler, so an action that does not
+        # report its own failed commands still cannot end on a ✓.
         if proc.returncode not in ok_codes:
-            self.failed_commands.append(argv[0])
+            # The tool, not its `env VAR=…` wrapper: the summary names it, and
+            # "update did NOT complete — env failed" told nobody what broke.
+            self.failed_commands.append(self.output._tool_name(argv))
         return proc
 
     # -- interaction (all honor dry-run / assume_yes) ------------------------
@@ -479,6 +483,9 @@ class PackageBackend(abc.ABC):
         stale = refresh.returncode not in (0, 2)
         if ctx.dry_run:
             out.note("would run: fwupdmgr get-updates")
+            # A dry run checks nothing here, and "nothing to report" read as a clean
+            # firmware answer.
+            out.summary_add("would check for firmware updates")
             return Result()
 
         proc = command.run(["fwupdmgr", "get-updates"], capture=True)
@@ -503,6 +510,11 @@ class PackageBackend(abc.ABC):
             # whatever was last downloaded, which may predate the update being looked for.
             out.warn("...but the firmware metadata could not be refreshed, so this "
                      "reflects the last successful download and may be out of date.")
+            # In the summary too. It used to be body text only, so the digest said
+            # "✓ nothing to report" about an answer from old metadata. A warning, not a
+            # failure: the question was answered, from data that may be old.
+            out.summary_warn("firmware metadata could NOT be refreshed, so the answer "
+                             "above reflects the last successful download")
         return Result()
 
     # -- snap is distro-neutral too: snapd works everywhere -------------------
