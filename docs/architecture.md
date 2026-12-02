@@ -1,6 +1,6 @@
 # Architecture and contributor contracts
 
-Current for 1.21.0. The CLI uses Python 3.11+ and the standard library. Optional
+Current for 1.22.0. The CLI uses Python 3.11+ and the standard library. Optional
 NiceGUI/FastAPI imports stay under `fettle/web/`; importing the CLI or building a
 remote zipapp must not require the web extra. Development and build environments
 use [reviewed constraints](dependencies.md).
@@ -21,10 +21,15 @@ Prefer consolidation tied to an observed defect; broader registry redesign is de
 
 `Context` carries output, config, invoking identity, dry-run policy and a filesystem
 root injected by tests. `command.run` owns subprocess invocation and dropping to the
-invoking user's session for per-user stores. `Context.execute` gates mutations and
-records unsuccessful commands. The dispatcher consumes backend `Result`s, including
-`failure_kind`, without duplicating failures already reported by the backend.
-An empty or failed package-manager response is never sufficient proof of no updates.
+invoking user's session for per-user stores. Captured commands run with
+`LC_ALL=C.UTF-8` and no `LANGUAGE` (`command.PARSE_LOCALE`), because captured output is
+parsed; streamed output keeps the user's locale. `Context.execute` gates mutations and
+records unsuccessful commands by tool name. The dispatcher consumes backend `Result`s,
+including `failure_kind`, without duplicating failures already reported by the backend,
+and after each handler turns recorded failed commands the handler left unreported into
+a failure under `--yes` or a warning without it.
+An empty or failed package-manager response is never sufficient proof of no updates:
+`pending_upgrades` raises `QueryFailed` and `pending_transaction` returns `ok=False`.
 
 ## Output and privilege
 
@@ -46,6 +51,9 @@ exception sets, and backend `extra_no_root` determine lazy elevation. Audits may
 need root to see other processes or system files; per-user packages must still be
 queried as the invoking user. Use `util.invoking_user_home`, not root's home under sudo.
 Compromise checks report anomalies and preserve evidence; they never offer remediation.
+Startup files reached through a symlink are judged by their target
+(`compromise.followed_file`), resolved inside the examined root; only `/dev/null` masks,
+dangling links and links into the directories already scanned are skipped.
 
 ## Audit families
 
@@ -81,9 +89,14 @@ mean unknown, and malformed known payload containers render as unknown coverage.
 Run logging uses a PTY for complete interactive subprocess output and a lightweight
 tee for noninteractive Python output. Review its re-exec guards before changing it.
 
-Startup baselines validate entries, replace atomically, preserve invoking ownership,
-and warn when refresh fails. Avoid following attacker-controlled symlink destinations
-when writing elevated output. Test concurrent writers and cancellation where changed.
+Startup baselines validate entries, replace atomically, and warn when refresh fails.
+Every file operation in the invoking user's tree while running as root goes through
+`util.writing_as` (or `reports.as_owner`), which switches the effective ids to that
+user and back, so the kernel refuses a planted symlink into a root-owned path and files
+come out owned by the user. Never start a subprocess inside that block: the child would
+have real uid 0 and effective uid of the user, and bash resets the effective uid to the
+real one. The elevated process is single-threaded, which the id switch requires. Test
+concurrent writers and cancellation where changed.
 
 ## Remote, web and packaging
 

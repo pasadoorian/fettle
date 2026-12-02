@@ -1,4 +1,6 @@
-# Wiki handoff for 1.21.0
+# Wiki handoff
+
+## 1.21.0
 
 Prepared 2026-10-02. The separate GitHub wiki was not edited or migrated. These
 page names are the existing links from the repository README; the changes below
@@ -19,3 +21,16 @@ are proposed section edits, to be reconciled with page contents when applied.
 Link the issue index as current status alongside historical QA records. Preserve
 original evidence, dates and case IDs; new verification must not imply that all
 hardware, API-cost or interactive cases were rerun.
+
+## 1.22.0
+
+Prepared 2026-12-02. The wiki was not edited. These are the behaviour changes a reader
+of the wiki would otherwise get wrong.
+
+| Wiki page / section | Required correction | Repository reference |
+| --- | --- | --- |
+| [Maintenance actions](https://github.com/pasadoorian/fettle/wiki/Maintenance-actions) / summary and exit status | A command that fails inside any action now shows in the summary: a failure (non-zero exit) under `--yes`, a warning without it, because a declined prompt exits non-zero too. Firmware reports stale metadata as a warning. | [architecture](architecture.md), [changelog](../CHANGELOG.md) |
+| [AI upgrade check](https://github.com/pasadoorian/fettle/wiki/AI-upgrade-check) / "up to date" | A failed package query is reported as blind and exits 1 instead of "system is up to date". | [changelog](../CHANGELOG.md) |
+| [Configuration and reporting](https://github.com/pasadoorian/fettle/wiki/Configuration-and-reporting) / storage | Files under `~/.fettle` and `~/.cache/fettle` are written with the invoking user's identity even under sudo. A `[reports] dir` the user cannot write now fails with a warning instead of being written as root. | [architecture](architecture.md) |
+| [Configuration and reporting](https://github.com/pasadoorian/fettle/wiki/Configuration-and-reporting) / web UI | The ad-hoc host box refuses option-like and whitespace targets. Opening the UI from another site or an extension is refused by the 1.21.0 origin guard; type or bookmark the address. | [verification](maintenance-verification.md) |
+| Compromise check (the README links no wiki page for it yet) / persistence and kernel groups | Symlinked startup files are judged by their target, so `systemctl link` units (for example Nix's `nix-daemon`) now appear as unowned units. hidepid makes the unprivileged hidden-process comparison blind; EL's grub2 layout is read. | [issues](issues.md) CMP-01 |

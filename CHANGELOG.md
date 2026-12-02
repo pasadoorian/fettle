@@ -9,6 +9,58 @@
 
 All notable changes to fettle are recorded here. Newest first.
 
+## [1.22.0] root writes as the user, and failures that no longer read as success
+
+A review of 1.21.0 found places where fettle, running as root, wrote through paths the
+invoking user controls, and places where a check that could not look still produced a
+result. Each fix below was reproduced against 1.21.0 first; the measurements are in
+[verification](docs/maintenance-verification.md) and the review items left open are in
+the [issue index](docs/issues.md). The CLI is still standard-library only with Python
+3.11 as its floor.
+
+- Reports, run-logs, `report.html`, the AUR caches and the startup baseline are written
+  with the invoking user's identity even under sudo. On 1.21.0 a symlink planted in
+  `~/.cache/fettle` made root write into a root-owned directory and chown it to the
+  user, and a run-log swapped mid-run for a link to a root-only file had that file
+  copied into the user's JSON and handed to the user. Both now fail with a permission
+  error, and the files come out owned by the user without a chown. A `[reports] dir`
+  the user cannot write now produces a "could not write" warning rather than a
+  root-owned report.
+- A non-interactive elevated run (cron, a pipe) no longer leaves an orphaned run-log
+  beside the one the elevated process writes.
+- The dashboard escapes the hardening scan counters and rejects non-integer values. A
+  remote host's report could put script on the page, including the one `fettle web`
+  serves next to its run controls. The web UI's ad-hoc host box refuses option-like
+  and whitespace targets: on 1.21.0 a "safe" preview with a host of
+  `--ssh-arg=-oProxyCommand=...` ran a local command.
+- A command that fails inside any action now appears in the summary. Only clean,
+  update, only-update and the Arch rebuilds used to check, so a failed `pacman -Rsn`,
+  `apt-get purge` or `dnf remove` under `--yes` ended on a tick. It is a failure under
+  `--yes` and a warning without it, because package managers exit non-zero on a
+  declined prompt too. Failures name the tool rather than its `env` wrapper.
+- Debian's autoremove reports only what it measured as removed; a failed autoremove
+  used to report the preview count. Stale firmware metadata is a summary warning, and a
+  firmware dry run says it would check rather than "nothing to report".
+- `upgrade-check` reports a failed package query as blind and exits 1 instead of "system
+  is up to date". `--collect` emits no snapshot in that case, so a remote host is
+  reported as not collected.
+- Captured commands run with `LC_ALL=C.UTF-8`, because their output is parsed. Under a
+  German locale `pacman -Qo` answered "ist in ... enthalten", which the ownership parser
+  could not read, and apt's translated "upgradable from" made upgrade-check always say
+  up to date. Streamed commands keep the user's locale.
+- compromise-check stops reporting a Critical hidden process in two harmless cases: PID
+  0, which `cgroup.procs` prints for tasks outside a PID namespace, and processes that
+  `/proc` mounted with `hidepid` hides from an unprivileged reader, which is now blind.
+  Executables it cannot read without root are blind instead of counted as clean.
+- compromise-check follows symlinked startup files to their targets. `systemctl link`
+  leaves a link to a unit anywhere on disk, and those were never examined; on the
+  reference desktop that surfaces Nix's `nix-daemon` units as unowned, the same as
+  `/etc/profile.d/nix.sh` already was. `/dev/null` masks and links into the scanned
+  directories are skipped as before.
+- The boot group reads the RHEL and Fedora grub2 layout with Boot Loader Specification
+  entries, which EL hosts reported as not applicable. A populated `/boot` with no
+  reachable configuration is blind; only an empty or absent `/boot` is not applicable.
+
 ## [1.21.0] — maintenance correctness and experimental build review
 
 The six confirmed maintenance bugs now have regression coverage. Valid configuration
