@@ -572,6 +572,8 @@ def _reexec_with_sudo(args: argparse.Namespace | None = None) -> None:  # pragma
         pkg_parent = str(Path(__file__).resolve().parent.parent)
         existing = os.environ.get("PYTHONPATH")
         pythonpath = pkg_parent + (os.pathsep + existing if existing else "")
+    from . import runlog
+    runlog.abandon_for_reexec()
     os.execvp("sudo", _reexec_argv(args, pythonpath))
 
 

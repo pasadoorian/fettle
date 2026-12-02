@@ -183,9 +183,19 @@ def _new_log(ctxlike, host: str, now=None):
     # Reserve the transcript while holding the same allocation lock as reports.
     with _reports.writer_lock(directory, ctxlike):
         path = _reports._stem(directory, "run", ts).with_suffix(".txt")
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with _reports.as_owner(ctxlike):
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                         0o600)
         os.close(fd)
     return path, directory
+
+
+def _open_log(path, ctxlike):
+    """The transcript, opened as its owner. The descriptor outlives the identity drop,
+    so a run that spends an hour as root keeps writing to a file it opened as the user
+    and never reopens the path."""
+    with _reports.as_owner(ctxlike):
+        return _open_private(path)
 
 
 LOG_SCHEMA = "fettle.log/1"
@@ -198,7 +208,10 @@ def _write_log_json(txt_path: Path, ctxlike, *, host: str, argv, exit_code) -> N
 
     from . import __version__
     try:
-        transcript = txt_path.read_text(errors="replace")
+        # Read as the user too: the .txt has sat in a directory the user owns for the
+        # whole run, and a root read would follow whatever it was swapped for.
+        with _reports.as_owner(ctxlike):
+            transcript = txt_path.read_text(errors="replace")
     except OSError:
         transcript = ""
     ts = _reports.entry_key(txt_path)[0] if txt_path.stem.startswith("run-") else ""
@@ -212,19 +225,15 @@ def _write_log_json(txt_path: Path, ctxlike, *, host: str, argv, exit_code) -> N
         _reports.atomic_text(js, json.dumps(env, indent=2) + "\n", ctxlike)
     except OSError:
         return
-    from .util import chown_to_user
-    chown_to_user(js, getattr(ctxlike, "sudo_user", None))
 
 
 def _finalize(path: Path, directory: Path, ctxlike):
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    from .util import chown_to_user
-    chown_to_user(path, ctxlike.sudo_user)
+    # No chmod or chown here any more. The .txt was created 0600 by the user it
+    # belongs to (_new_log), and both used to act on a path in a directory the user
+    # controls, after the run, as root.
     _, keep = _reports._settings(ctxlike)
-    _reports.prune(directory, "run", keep)
+    with _reports.as_owner(ctxlike):
+        _reports.prune(directory, "run", keep)
 
 
 def maybe_record(argv) -> int | None:
@@ -252,7 +261,7 @@ def maybe_record(argv) -> int | None:
 def _run_pty(argv, path, directory, ctxlike) -> int:  # pragma: no cover - forks a real pty
     import pty
 
-    logf = _open_private(path)
+    logf = _open_log(path, ctxlike)
 
     def master_read(fd):
         data = os.read(fd, 65536)
@@ -320,12 +329,14 @@ class _NonTtyLog:
     def __init__(self, path, directory, ctxlike, argv=()):
         self._path, self._dir, self._ctx = path, directory, ctxlike
         self._argv = list(argv)
-        self._logf = _open_private(path)
+        self._logf = _open_log(path, ctxlike)
         self._saved = (sys.stdout, sys.stderr)
         sys.stdout = _Tee(sys.stdout, self._logf)
         sys.stderr = _Tee(sys.stderr, self._logf)
 
     def close(self, exit_code=None):
+        global _ACTIVE
+        _ACTIVE = None
         sys.stdout, sys.stderr = self._saved
         try:
             self._logf.close()
@@ -334,6 +345,45 @@ class _NonTtyLog:
         _write_log_json(self._path, self._ctx, host=log_host(self._argv),
                         argv=self._argv, exit_code=exit_code)
         _finalize(self._path, self._dir, self._ctx)
+
+    def discard(self):
+        """Stop recording and remove the transcript; the run continues elsewhere."""
+        global _ACTIVE
+        _ACTIVE = None
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+        sys.stdout, sys.stderr = self._saved
+        try:
+            self._logf.close()
+        except OSError:
+            pass
+        try:
+            with _reports.as_owner(self._ctx):
+                self._path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+#: The non-tty log this process is writing, if any. Module state because the one
+#: place that must reach it, the sudo re-exec, is several calls away from `main`.
+_ACTIVE: _NonTtyLog | None = None
+
+
+def abandon_for_reexec() -> None:
+    """Give up this process's non-tty log just before ``exec`` replaces it.
+
+    ``exec`` skips every ``finally``, so the log ``main`` opened was never closed: an
+    orphaned ``.txt`` with no ``.json``, holding whatever was buffered. And because the
+    run-log guard is only forwarded for a PTY recording, the elevated child opened a
+    second log of its own, so one ``sudo`` run cost two rotation slots. A Python-level
+    tee cannot follow the process across ``exec`` anyway, so the elevated child is the
+    one that records the run, and this one steps aside. Found in the 2026-12 review.
+    """
+    if _ACTIVE is not None:
+        _ACTIVE.discard()
 
 
 def start_nontty_log(argv):
@@ -347,6 +397,8 @@ def start_nontty_log(argv):
         user_home, sudo_user = _invoker()
         ctxlike = _ctxlike(user_home, sudo_user, config)
         path, directory = _new_log(ctxlike, log_host(argv))
-        return _NonTtyLog(path, directory, ctxlike, argv)
+        global _ACTIVE
+        _ACTIVE = _NonTtyLog(path, directory, ctxlike, argv)
+        return _ACTIVE
     except Exception:  # pragma: no cover - never block a run
         return None

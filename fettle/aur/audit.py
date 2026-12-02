@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 
 from .. import command, reports
-from ..util import chown_to_user
+from ..util import writing_as
 from . import common as aur_common
 from . import meta as aur_meta
 
@@ -323,10 +323,9 @@ def _maintainer_changes(by_name, ctx, foreign=()) -> tuple[list[str], bool, set]
     if not ctx.dry_run:
         try:
             write_to = ctx.user_home / _SNAPSHOT       # always our own file
-            write_to.parent.mkdir(parents=True, exist_ok=True)
-            write_to.write_text(json.dumps({**current, **retained}))
-            chown_to_user(write_to.parent, ctx.sudo_user)  # don't leave root-owned
-            chown_to_user(write_to, ctx.sudo_user)
+            with writing_as(ctx.sudo_user):            # not root: see util.writing_as
+                write_to.parent.mkdir(parents=True, exist_ok=True)
+                write_to.write_text(json.dumps({**current, **retained}))
         except OSError:
             pass
     return changes, not had_snapshot, seen_before

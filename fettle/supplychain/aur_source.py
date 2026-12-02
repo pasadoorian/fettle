@@ -133,7 +133,7 @@ class AURSource(SourceProvider):
         return out
 
     def _maintainer_changes(self, by_name, ctx) -> list[Finding]:
-        from ..util import chown_to_user
+        from ..util import writing_as
 
         # Its own baseline. Shared with aur-audit until v0.66.0, where whichever ran
         # first consumed the diff and rewrote the file, so the other always reported
@@ -162,11 +162,11 @@ class AURSource(SourceProvider):
         if not ctx.dry_run:
             try:
                 snap_path = ctx.user_home / ".cache/fettle/aur-maintainers-pkgaudit.json"
-                snap_path.parent.mkdir(parents=True, exist_ok=True)
-                snap_path.write_text(json.dumps(current))
-                # Chown back so a root run doesn't leave a file the user can't read.
-                chown_to_user(snap_path.parent, ctx.sudo_user)
-                chown_to_user(snap_path, ctx.sudo_user)
+                # Written as the user, so a root run neither leaves a file the user
+                # cannot read nor follows a link planted in ~/.cache. util.writing_as.
+                with writing_as(ctx.sudo_user):
+                    snap_path.parent.mkdir(parents=True, exist_ok=True)
+                    snap_path.write_text(json.dumps(current))
             except OSError:
                 pass
         return changes
