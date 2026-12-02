@@ -565,7 +565,15 @@ def run(actions: list[str], backend: "PackageBackend", ctx: "Context") -> None:
                                      kind=result.failure_kind)
                 elif result.ok and result.summary and out.summary_size() == before:
                     out.summary_add(result.summary)
-            if out.problem_count() == problems_before:
+            # Under --yes this would report a failure, so it backs off only if the
+            # handler already reported one. Any warning used to count, and on CI's
+            # Ubuntu runner an unrelated one in the same action (inferred orphans not
+            # purged under --yes) hid a failed `apt-get autoremove`. Without --yes it
+            # would add a warning, so any warning or failure the handler added already
+            # says it, the way `update` does.
+            reported = (len(out.failures_of(FAILED, BLIND, FOUND)) > failures_before
+                        if ctx.assume_yes else out.problem_count() > problems_before)
+            if not reported:
                 _unreported_failures(ctx, ctx.failed_commands[commands_before:])
         except NotImplementedError:
             out.note(f"'{name}' not yet implemented for the {backend.name} backend")
