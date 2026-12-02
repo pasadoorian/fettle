@@ -139,6 +139,12 @@ def _valid_payload(data: dict) -> bool:
     for key in ("band_tally", "level_counts"):
         if any(type(v) is not int or v < 0 for v in (data.get(key) or {}).values()):
             return False
+    # The hardening scan counters are printed into the card as numbers. A remote host's
+    # JSON is stored byte for byte, so a string here was markup on the dashboard.
+    scan = data.get("scan") or {}
+    if any(type(scan[k]) is not int for k in ("total", "analyzed", "static", "unreadable")
+           if k in scan):
+        return False
     if "text" in data and not isinstance(data["text"], str):
         return False
     for key in ("findings", "axes", "groups"):
@@ -464,8 +470,11 @@ def _render_hardening(data: dict) -> str:
     chips = "".join(f'<span class="chip b-{b}">{tally.get(b,0)} {b}</span>'
                     for b in _BANDS if tally.get(b))
     scan = data.get("scan") or {}
-    meta = (f'<div class="muted">scanned {scan.get("analyzed",0)} binaries · '
-            f'{scan.get("static",0)} static skipped</div>')
+    # Escaped although _valid_payload already insists on ints: this is the one place
+    # these values reach HTML, and a renderer called on unvalidated data must not
+    # depend on a check made somewhere else.
+    meta = (f'<div class="muted">scanned {_esc(str(scan.get("analyzed", 0)))} binaries · '
+            f'{_esc(str(scan.get("static", 0)))} static skipped</div>')
     rows = ""
     shown = 0
     for p in data.get("packages", []):

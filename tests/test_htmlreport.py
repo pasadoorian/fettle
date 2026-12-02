@@ -800,3 +800,31 @@ def test_legacy_lowercase_severities_normalise():
     assert htmlreport._entry_rank({"tool": "hardening-audit", "data": data}) == \
         htmlreport._SEV_RANK["High"]
     assert ">High<" in htmlreport._render_hardening(data)
+
+
+# -- hardening scan counters (stored XSS, 2026-12 review) ---------------------
+_IMG = "<img src=x onerror=alert(1)>"
+
+
+def test_hardening_scan_counters_are_escaped_where_they_reach_html():
+    html_out = htmlreport._render_hardening(
+        {"scan": {"analyzed": _IMG, "static": _IMG}, "packages": []})
+    assert _IMG not in html_out
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html_out
+
+
+def test_hardening_scan_counters_must_be_integers():
+    assert htmlreport._valid_payload({"scan": {"total": 3, "analyzed": 2, "static": 1,
+                                               "unreadable": 0}})
+    assert htmlreport._valid_payload({"scan": {}})
+    assert not htmlreport._valid_payload({"scan": {"analyzed": _IMG}})
+    assert not htmlreport._valid_payload({"scan": {"static": "1"}})
+
+
+def test_a_remote_hosts_markup_in_scan_never_reaches_the_dashboard(tmp_path):
+    # Remote JSON is stored byte for byte, so a compromised host writes this file.
+    _write_report_json(tmp_path, "evil", "hardening-audit", _recent(),
+                       {"band_tally": {"Critical": 1}, "scan": {"analyzed": _IMG},
+                        "packages": [{"package": "p", "band": "Critical"}]})
+    text = htmlreport.build(_ctx(tmp_path)).read_text()
+    assert _IMG not in text

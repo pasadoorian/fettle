@@ -5,6 +5,8 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+import pytest
+
 from fettle import remote
 from fettle.cli import main as cli_main
 from fettle.secure import audit
@@ -659,3 +661,16 @@ def test_group_of_only_unreachable_hosts_still_fails(capsys):
         rc = cli._run_group(_grp("g", ["a", "b"])["g"], [], ["--yes"])
     assert rc == 1
     assert "2 unreachable" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("host, refused", [
+    ("bifrost", False),
+    ("paul@10.0.0.5", False),
+    ("", True),
+    ("-oProxyCommand=touch /tmp/x", True),
+    # what the web UI's ad-hoc host box passed straight through before 2026-12
+    ("--ssh-arg=-oProxyCommand=touch /tmp/x", True),
+    ("bifrost clean", True),
+])
+def test_target_problem_names_why_a_host_is_refused(host, refused):
+    assert bool(remote.target_problem(host)) is refused
