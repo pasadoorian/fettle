@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from fettle import command
 from fettle.backends.arch import ArchBackend
 from fettle.backends.base import Context
@@ -994,3 +996,25 @@ def test_when_the_holder_cannot_be_determined_the_clean_stops(tmp_path, capsys, 
     assert result.ok is False
     assert calls == []
     assert "could not" in capsys.readouterr().err.lower()
+
+
+
+# -- pending_upgrades: a failed query is not an empty answer (2026-12 review) --------
+@pytest.mark.parametrize("tool, proc, expect", [
+    # checkupdates: 0 = list, 2 = no updates, 1 = failure (its man page)
+    ("checkupdates", command.Proc(2, "", ""), []),
+    ("checkupdates", command.Proc(1, "", "==> ERROR: Cannot fetch updates"), "failed"),
+    # pacman -Qu: exit 1 with no output means nothing upgradable
+    ("pacman", command.Proc(1, "", ""), []),
+    ("pacman", command.Proc(1, "", "error: failed to init transaction"), "failed"),
+    (None, None, "failed"),
+])
+def test_pending_upgrades_tells_failure_from_none(tool, proc, expect):
+    from fettle.backends.base import QueryFailed
+    with patch("fettle.command.which", side_effect=lambda name: name == tool), \
+         patch("fettle.command.run", return_value=proc):
+        if expect == "failed":
+            with pytest.raises(QueryFailed):
+                ArchBackend().pending_upgrades(_ctx())
+        else:
+            assert ArchBackend().pending_upgrades(_ctx()) == expect

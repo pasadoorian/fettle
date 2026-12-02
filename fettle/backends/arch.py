@@ -14,8 +14,8 @@ from pathlib import Path
 from .. import command, reports
 from ..util import matches_any
 from ..output import FAILED
-from .base import (Context, PackageBackend, Result, Transaction, TxItem,
-                   is_regenerated, sample_lines)
+from .base import (Context, PackageBackend, QueryFailed, Result, Transaction, TxItem,
+                   is_regenerated, query_failure, sample_lines)
 
 _PACMAN_CACHE = Path("/var/cache/pacman/pkg")
 
@@ -574,13 +574,23 @@ class ArchBackend(PackageBackend):
         # `checkupdates` (pacman-contrib) syncs a private temp DB, so it's safe and
         # rootless — unlike `pacman -Sy`. Fall back to `pacman -Qu` against the
         # existing sync DB when it's absent (may be stale if never synced).
+        #
+        # checkupdates exits 0 with a list, 2 for "no updates" and 1 on failure (its man
+        # page); pacman -Qu exits 1 with no output when nothing is upgradable, the same
+        # distinction pending_transaction already draws.
         if command.which("checkupdates"):
-            out = self._query(["checkupdates"])
+            proc = command.run(["checkupdates"], capture=True)
+            if proc.returncode not in (0, 2):
+                raise QueryFailed(query_failure("checkupdates", proc))
         elif command.which("pacman"):
-            out = self._query(["pacman", "-Qu"])
+            proc = command.run(["pacman", "-Qu"], capture=True)
+            if not proc.ok and not (proc.returncode == 1 and not proc.stdout
+                                    and not proc.stderr):
+                raise QueryFailed(query_failure("pacman -Qu", proc))
         else:
-            return []
-        return _parse_arrow_upgrades(out)
+            raise QueryFailed("neither checkupdates nor pacman is installed, so pending "
+                              "upgrades could not be listed")
+        return _parse_arrow_upgrades(proc.stdout or "")
 
     def refresh_metadata(self, ctx: Context) -> Result:
         # Deliberately NO `pacman -Sy`: syncing the system DB without a full

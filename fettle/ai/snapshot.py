@@ -67,7 +67,10 @@ class Snapshot:
         )
 
 
-def gather(ctx, backend, *, root: Path = Path("/")) -> Snapshot:
+def gather(ctx, backend, *, root: Path = Path("/"), pending=None) -> Snapshot:
+    """The redacted snapshot the analysis sees. ``pending`` reuses a list already
+    fetched, so upgrade-check does not query twice and cannot get two answers; when
+    omitted, ``backend.pending_upgrades`` is asked and its ``QueryFailed`` propagates."""
     osr = parse_os_release(root)
     distro = osr.get("PRETTY_NAME") or osr.get("ID") or "unknown"
     kernel = command.run(["uname", "-r"], capture=True).stdout.strip()
@@ -77,4 +80,5 @@ def gather(ctx, backend, *, root: Path = Path("/")) -> Snapshot:
         raw = command.run(["inxi", "-SCGaxxa", "-c", "0"], capture=True).stdout
         inxi = redact(raw.strip())
     return Snapshot(distro=distro, kernel=kernel, inxi=inxi,
-                    pending=backend.pending_upgrades(ctx))
+                    pending=pending if pending is not None
+                    else backend.pending_upgrades(ctx))

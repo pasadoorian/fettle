@@ -216,6 +216,22 @@ class Context:
         return chosen
 
 
+class QueryFailed(Exception):
+    """A read-only query could not answer, as opposed to answering "none".
+
+    Raised by :meth:`PackageBackend.pending_upgrades`. It returned ``[]`` for both, and
+    upgrade-check printed "system is up to date" and exited 0 whenever ``dnf
+    check-update`` failed, ``checkupdates`` errored or ``apt`` was missing. The
+    message says what failed, for the caller to report as blindness.
+    """
+
+
+def query_failure(label: str, proc) -> str:
+    """``"<label> exited N: <first stderr line>"``, the message for :class:`QueryFailed`."""
+    first = next((ln for ln in (proc.stderr or "").splitlines() if ln.strip()), "")
+    return f"{label} exited {proc.returncode}" + (f": {first.strip()}" if first else "")
+
+
 @dataclass
 class Result:
     ok: bool = True
@@ -419,8 +435,9 @@ class PackageBackend(abc.ABC):
     def pending_upgrades(self, ctx: Context) -> list[tuple[str, str, str]]:
         """Packages that ``update`` would upgrade, as ``(name, old_ver, new_ver)``.
 
-        Read-only (no root, no system change) — used by the Upgrade Checker.
-        Empty list when up to date or the query tool is absent.
+        Read-only (no root, no system change), used by the Upgrade Checker. An empty
+        list means nothing is pending. Raises :class:`QueryFailed` when the question
+        could not be asked or the tool failed, so the two can never be confused.
         """
         return []
 
@@ -442,8 +459,11 @@ class PackageBackend(abc.ABC):
         requests fresh repo data (may hit the network) when the backend supports
         a rootless refresh.
         """
-        items = [TxItem(name=n, new=new, old=old)
-                 for n, old, new in self.pending_upgrades(ctx)]
+        try:
+            pending = self.pending_upgrades(ctx)
+        except QueryFailed as exc:
+            return Transaction(ok=False, notes=[str(exc)])
+        items = [TxItem(name=n, new=new, old=old) for n, old, new in pending]
         return Transaction(items=items, ok=True)
 
     # -- firmware is distro-neutral: fwupd works everywhere ------------------

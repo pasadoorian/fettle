@@ -262,3 +262,38 @@ def test_no_snap_binary_is_not_a_wedged_daemon():
     with patch("fettle.command.which", return_value=False):
         assert util.snap_ready() is False
     util._reset_snap_probe()
+
+
+# -- the locale captured output is parsed in -----------------------------------------
+# Measured on wopr with LANG=de_DE.UTF-8: `pacman -Qo /usr/bin/ls` printed "ist in
+# coreutils 9.12-3 enthalten", which the "is owned by" parser cannot read.
+def test_captured_commands_run_in_the_parse_locale_without_language():
+    with patch("subprocess.run") as m, \
+         patch.dict("os.environ", {"LANG": "de_DE.UTF-8", "LANGUAGE": "de"}, clear=True):
+        m.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        command.run(["pacman", "-Qo", "/usr/bin/ls"], capture=True)
+    env = m.call_args.kwargs["env"]
+    assert env["LC_ALL"] == command.PARSE_LOCALE and "LANGUAGE" not in env
+    assert env["LANG"] == "de_DE.UTF-8"           # everything else is inherited
+
+
+def test_streamed_commands_keep_the_users_locale():
+    """An upgrade or a prompt is read by a person."""
+    with patch("subprocess.run") as m:
+        m.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        command.run(["pacman", "-Syu"])
+    assert m.call_args.kwargs.get("env") is None
+
+
+def test_the_parse_locale_survives_the_sudo_drop():
+    """sudo resets the environment, so the locale has to be in argv."""
+    with patch("subprocess.run") as m, patch("os.geteuid", return_value=0), \
+         patch("pwd.getpwnam", return_value=_pw(1000)), \
+         patch("os.path.isdir", return_value=True):
+        m.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        command.run(["gnome-extensions", "list"], as_user="paul", session=True,
+                    capture=True)
+    assert m.call_args[0][0] == ["sudo", "-u", "paul", "env", "-u", "LANGUAGE",
+                                 "XDG_RUNTIME_DIR=/run/user/1000",
+                                 f"LC_ALL={command.PARSE_LOCALE}",
+                                 "gnome-extensions", "list"]

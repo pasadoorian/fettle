@@ -20,8 +20,8 @@ from pathlib import Path
 
 from .. import command, reports, util
 from ..util import matches_any
-from .base import (Context, PackageBackend, Result, Transaction, TxItem,
-                   is_regenerated, sample_lines)
+from .base import (Context, PackageBackend, QueryFailed, Result, Transaction, TxItem,
+                   is_regenerated, query_failure, sample_lines)
 
 _SYSTEM_UPDATERS = {"apt", "nala", "none"}
 _FLATPAK_UPDATERS = {"flatpak", "none"}
@@ -371,11 +371,15 @@ class DebianBackend(PackageBackend):
     # -- pending upgrades (UC1) ----------------------------------------------
     def pending_upgrades(self, ctx: Context) -> list[tuple[str, str, str]]:
         if not command.which("apt"):
-            return []
+            raise QueryFailed("apt is not installed, so pending upgrades could not be listed")
         # `apt list --upgradable` reads the current lists (no root, no fetch). Lines:
         #   pkg/suite newver arch [upgradable from: oldver]
+        # "upgradable from" is translated by apt; command.PARSE_LOCALE keeps it English.
+        proc = command.run(["apt", "list", "--upgradable"], capture=True)
+        if not proc.ok:
+            raise QueryFailed(query_failure("apt list --upgradable", proc))
         out = []
-        for line in self._query(["apt", "list", "--upgradable"]).splitlines():
+        for line in (proc.stdout or "").splitlines():
             m = re.match(r"^(\S+?)/\S+\s+(\S+)\s+\S+\s+\[upgradable from:\s*([^\]]+)\]",
                          line.strip())
             if m:

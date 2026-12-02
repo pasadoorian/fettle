@@ -80,6 +80,30 @@ def session_available(user: str) -> bool:
     return bool(_session_env(user))
 
 
+#: The locale every *captured* command runs under, because captured output is what
+#: fettle parses. Measured on wopr with ``LANG=de_DE.UTF-8``: ``pacman -Qo /usr/bin/ls``
+#: printed ``/usr/bin/ls ist in coreutils 9.12-3 enthalten``, which the ``is owned by``
+#: parser cannot read. apt translates ``[upgradable from:`` the same way (not measured
+#: here; there is no apt on wopr), and upgrade-check matched that string, so a
+#: non-English Debian host could only ever look up to date. With this set the same
+#: pacman query printed ``is owned by``, also with ``LANGUAGE=de``. C.UTF-8 rather than C so
+#: UTF-8 package names and paths survive; a libc without it falls back to C.
+#: Streamed commands (an upgrade, a prompt) are read by a person and keep their locale.
+PARSE_LOCALE = "C.UTF-8"
+
+
+def _parse_env() -> dict[str, str]:
+    """The environment for a captured command: ours, in :data:`PARSE_LOCALE`.
+
+    ``LANGUAGE`` is removed as well. glibc 2.4x ignored it under C.UTF-8 (measured
+    above); older glibc, such as RHEL 9's 2.34, was not measured, and gettext there
+    may treat C.UTF-8 as a real locale and honour ``LANGUAGE`` ahead of ``LC_ALL``.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "LANGUAGE"}
+    env["LC_ALL"] = PARSE_LOCALE
+    return env
+
+
 #: What a timed-out command reports. 124 is the status GNU `timeout` uses, so a caller
 #: matching on it is matching on a convention rather than an invented number.
 TIMED_OUT = 124
@@ -119,8 +143,13 @@ def run(cmd: Sequence[str], *, as_user: str | None = None, capture: bool = False
     # query (e.g. `yay -Qua`). If euid != 0 we're already unprivileged — run direct,
     # and the ambient environment already *is* the user's session.
     if as_user and os.geteuid() == 0:
-        argv = ["sudo", "-u", as_user,
-                *(_session_env(as_user) if session else []), *argv]
+        assigns = _session_env(as_user)[1:] if session else []
+        if capture:
+            # sudo resets the environment, so the parse locale travels in argv.
+            prefix = ["env", "-u", "LANGUAGE", *assigns, f"LC_ALL={PARSE_LOCALE}"]
+        else:
+            prefix = ["env", *assigns] if assigns else []
+        argv = ["sudo", "-u", as_user, *prefix, *argv]
     elif session and not os.environ.get("XDG_RUNTIME_DIR"):
         # Already the right user, but with no session in our own environment either.
         # Measured: `fettle -P` from a plain crontab entry, which sets no
@@ -130,7 +159,8 @@ def run(cmd: Sequence[str], *, as_user: str | None = None, capture: bool = False
         argv = [*_runtime_env(os.getuid()), *argv]
     try:
         completed = subprocess.run(argv, capture_output=capture, text=True,  # noqa: S603
-                                   timeout=timeout)
+                                   timeout=timeout,
+                                   env=_parse_env() if capture else None)
     except subprocess.TimeoutExpired as exc:
         # subprocess.run has already killed the child by the time this is raised. Keep
         # the partial output: what a tool managed to say before it wedged is evidence.
