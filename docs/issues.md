@@ -1,9 +1,20 @@
 # Issue index and improvement recommendations
 
-Reconciled 2026-10-02 for 1.21.0. Historical QA IDs and evidence remain in `qa/`;
-this index records current source status, not a claim that every historical live case
-was rerun. Current execution evidence is in [verification](maintenance-verification.md).
-The [approved plan](maintenance-plan-2026-10-01.md) records scope and decisions.
+Reconciled 2026-10-02 for 1.21.0 and updated 2026-12-02 for 1.22.0. Historical QA IDs
+and evidence remain in `qa/`; this index records current source status, not a claim
+that every historical live case was rerun. Current execution evidence is in
+[verification](maintenance-verification.md). The
+[approved plan](maintenance-plan-2026-10-01.md) records the 1.21.0 scope and decisions.
+
+## Fixed in the 2026-12 review (1.22.0)
+
+| ID | Outcome | Regression evidence |
+| --- | --- | --- |
+| SEC-01 | Writes into the invoking user's tree while root (reports, run-logs, report.html, AUR caches, startup baseline) run with that user's identity, so a planted symlink cannot redirect them into root-owned files. A non-tty elevated run no longer orphans a run-log. | `test_root_writes.py`, including a user-namespace reproduction that was true for all four attack outcomes on 1.21.0 |
+| SEC-02 | Dashboard hardening scan counters are validated as integers and escaped. The web UI's ad-hoc host box refuses option-like and whitespace targets before running anything. | `test_htmlreport.py`, `test_remote.py`; browser check in verification |
+| BUG-07 | A failed command inside an action that did not report it becomes a failure under `--yes` and a warning otherwise. Debian autoremove claims only measured removals; stale firmware metadata and firmware dry runs appear in the summary. | `test_unreported_failures.py` |
+| BUG-08 | `pending_upgrades` raises `QueryFailed` instead of returning an empty list, so upgrade-check reports a failed query as blind and exits 1. Captured commands run in `C.UTF-8`, so English-matching parsers work under any locale. | `test_upgrade_check_cli.py`, backend tests, `test_command.py` |
+| CMP-01 | compromise-check no longer reports PID 0 or hidepid-hidden processes as hidden, reports unreadable executables as blind, follows symlinked startup files to their targets, and reads the grub2/BLS layout; a populated `/boot` with no reachable configuration is blind. | `test_compromise_blindness.py`; namespace reproductions in verification |
 
 ## Fixed in this maintenance effort
 
@@ -75,6 +86,28 @@ The [approved plan](maintenance-plan-2026-10-01.md) records scope and decisions.
   a supported interpreter. Debian's AUR-only action is not applicable, not a broken backend.
 - The new static scanner has positive and benign fixtures and a small local cached corpus;
   this is not broad real-world malware/false-positive validation or a safety guarantee.
+
+## Open from the 2026-12 review
+
+Found by the same review and deliberately left for a later pass. Severity is the
+review's estimate. "Reported" items were described with quoted code by a sub-reviewer
+and not independently reproduced.
+
+| ID | Status and reason | Recommended next step |
+| --- | --- | --- |
+| REV-01 | Open, Medium: `[reports] dir = "~/..."` (the form `fettle.toml.example` shows) expands against `HOME=/root` in an elevated child (`reports.py`). | Expand against the context's invoking-user home and test an elevated run. |
+| REV-02 | Open, Medium: a remote host whose hostname is `local`, or cloned guests sharing one, share a local report directory and rotate each other's history. | Refuse `local` from a remote and decide how to key cloned hosts. |
+| REV-03 | Open, Medium: a root `advisory_check` leaves `~/.cache/fettle/advisories.db` root-owned; the next unprivileged run raises `sqlite3.OperationalError` instead of reporting blind. | Open the database under `util.writing_as`, including its WAL files, and catch `sqlite3.Error`. |
+| REV-04 | Open, Medium (reported): the AUR pre-check gate passes when `yay -Qua` fails, and `python-rebuild-check` uses whichever `python3` is first on the user's PATH. | Treat a failed `-Qua` like a failed `pacman -Qu`; read the system interpreter version from the package database. |
+| REV-05 | Open, Medium (reported): hardening certificate glob swallows `PermissionError`, nft base-chain policy lines count as rules, and `configured_watches` returns -1 that is compared as zero. | One fixture per axis for the unreadable or boilerplate case. |
+| REV-06 | Open, Medium (reported): an unreadable unowned unit is described as "a unit that only orders others"; `map_files_to_packages` returns `{}` when the package tool fails, which reads as every file unowned. | Report unreadable bodies as blind and make a failed ownership query a single blind entry. |
+| REV-07 | Open, Low: malformed values inside an otherwise valid payload can still raise `TypeError` in dashboard summaries outside the per-entry guard. | Extend `_valid_payload` to the list and count fields those summaries read. |
+| REV-08 | Open, Low: RHEL advisory findings are matched at refresh time, so an update fixed in the same run stays "fix available" until the cache TTL. | Re-match against installed versions on every run, as Arch and Debian do. |
+| REV-09 | Open, Low (reported): per-user flatpaks are never updated; RHEL `keep_orphans` matches `name.arch`; `/tmp/fettle-checkdb-<uid>` is predictable; `timer_health` and the snap revision list ignore failed queries. | Separate fixes; each needs its own failure fixture. |
+| REV-10 | Open, Low: the PTY recorder exits 254 rather than 130 on Ctrl-C and copies no window size; the early config read ignores `--config=PATH`. | Map signal exits to 128+N and parse the option with the real parser's rules. |
+| REV-11 | Open, Low: group-writable config files are accepted although `[secure] chipsec_cmd` runs as root; `sys-audit` searches `Path.home()` for tools it runs as root. | Refuse group-writable unless the group is root's; drop the home search or run it as the user. |
+| REV-12 | Open, Low: the invoking-user home lookup is still hand-written in five places beside `util.invoking_user_home`; release workflow actions are pinned by tag and containers by floating tag. | Consolidate in one change; pin actions by SHA and images by digest in another. |
+| REV-13 | Open, test isolation: `test_frozen.py` drives `runlog._run_pty`, which sets `FETTLE_RUNLOG` in `os.environ` for the rest of the session. | Patch the environment in that test. |
 
 Do not bulk-close these entries because unit tests pass. Prioritize ADV-01, REM-01
 and AUTO-01/02 for a subsequent correctness pass; retain broader registry, output and

@@ -20,8 +20,8 @@ from pathlib import Path
 
 from .. import command, reports, util
 from ..util import matches_any
-from .base import (Context, PackageBackend, Result, Transaction, TxItem,
-                   is_regenerated, sample_lines)
+from .base import (Context, PackageBackend, QueryFailed, Result, Transaction, TxItem,
+                   is_regenerated, query_failure, sample_lines)
 
 _SYSTEM_UPDATERS = {"apt", "nala", "none"}
 _FLATPAK_UPDATERS = {"flatpak", "none"}
@@ -371,11 +371,15 @@ class DebianBackend(PackageBackend):
     # -- pending upgrades (UC1) ----------------------------------------------
     def pending_upgrades(self, ctx: Context) -> list[tuple[str, str, str]]:
         if not command.which("apt"):
-            return []
+            raise QueryFailed("apt is not installed, so pending upgrades could not be listed")
         # `apt list --upgradable` reads the current lists (no root, no fetch). Lines:
         #   pkg/suite newver arch [upgradable from: oldver]
+        # "upgradable from" is translated by apt; command.PARSE_LOCALE keeps it English.
+        proc = command.run(["apt", "list", "--upgradable"], capture=True)
+        if not proc.ok:
+            raise QueryFailed(query_failure("apt list --upgradable", proc))
         out = []
-        for line in self._query(["apt", "list", "--upgradable"]).splitlines():
+        for line in (proc.stdout or "").splitlines():
             m = re.match(r"^(\S+?)/\S+\s+(\S+)\s+\S+\s+\[upgradable from:\s*([^\]]+)\]",
                          line.strip())
             if m:
@@ -665,13 +669,22 @@ class DebianBackend(PackageBackend):
                 out.note("would run: apt-get autoremove -y")
             elif ctx.confirm("remove these now (apt-get autoremove)?"):
                 before = self.installed_packages(ctx)
+                failed_before = len(ctx.failed_commands)
                 ctx.execute(["apt-get", "autoremove", "-y"])
-                gone = before - self.installed_packages(ctx) if before else set()
-                # The preview is normally exact here — autoremove removes what it said
-                # it would — but reporting the measured set keeps every removal path
-                # answering the same question: what actually went?
-                out.summary_add(f"{len(gone) or len(removable)} unused "
-                                "dependency(ies) autoremoved")
+                failed = len(ctx.failed_commands) > failed_before
+                # Only the measured set is ever claimed. This used to fall back to the
+                # preview count whenever the measurement was empty, so an autoremove
+                # that failed outright (dpkg locked by unattended-upgrades, exit 100)
+                # still reported "5 unused dependency(ies) autoremoved". A failure is
+                # reported by actions.run; this line says only what went.
+                if before:
+                    gone = before - self.installed_packages(ctx)
+                    if gone or not failed:
+                        out.summary_add(f"{len(gone)} unused dependency(ies) autoremoved")
+                elif not failed:
+                    out.summary_add(f"apt-get autoremove finished; {len(removable)} "
+                                    "were listed for removal (the installed set could "
+                                    "not be listed, so the result was not measured)")
         return Result()
 
     def _autoremove_preview(self, ctx: Context) -> list[str]:

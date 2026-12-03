@@ -60,3 +60,33 @@ All 46 scanner/provider tests pass with that entry point, and Ruff passes. Curre
 remote check outcomes are available on [PR #1](https://github.com/pasadoorian/fettle/pull/1).
 The unreleased version remains 1.21.0, consistent in project/package metadata and
 the changelog; this fixture correction does not require another version increment.
+
+## 2026-12 review fixes (1.22.0)
+
+Date: 2026-12-02. Branch: `fix/review-2026-12`, from `main` at `0745163`. Host: wopr
+(Manjaro, Python 3.14). Every reproduction below ran as an unprivileged user; "root"
+means uid 0 inside an unprivileged user namespace created with `unshare
+--map-root-user --map-auto`, where uid 1000 or `nobody` is a separate, mapped uid.
+
+| Check | Outcome |
+| --- | --- |
+| Root writes through planted symlinks | On 1.21.0, root followed a pre-planted `~/.cache/fettle` link into a root-owned 0755 directory, wrote the AUR maintainer snapshot there and chowned the directory to the user; a `run-*.txt` swapped mid-run for a link to a root-only 0600 file had its contents copied into the user's `run-*.json` and its ownership handed over. All four outcomes false on the branch, with an ordinary report still written 0600 and owned by the user. Repeated by `test_root_writes.py` where user namespaces are available. |
+| Dashboard markup from a remote report | A `hardening-audit` JSON with `<img src=x onerror=...>` in `scan.analyzed`, served by `fettle web` from a scratch `HOME`, in Chrome through browse. 1.21.0: the page title changed to the script's value and the element was in the DOM. Branch: no element, the entry renders as an unreadable payload. |
+| Web ad-hoc host | Actions `clean`, host `--ssh-arg=-oProxyCommand=touch <scratch>/pwned-main`, the preview button. 1.21.0 created the file, so a "safe --dry-run" preview ran a local command. Branch: refused before any command ran, no file. The dashboard script and the host box were each verified in the same origin; the two were not run together as one chain. |
+| `fettle web` and the browse extension | The extension's navigations carry `Sec-Fetch-Site: cross-site`, which the 1.21.0 origin guard refuses with 403 as designed; a same-origin navigation from the 127.0.0.1 page was used for the checks above. Typed and bookmarked addresses send `none` and are allowed. |
+| Hidden processes | A PID namespace sharing the host cgroup tree, check run as uid 1000. 1.21.0 with `hidepid=0`: Critical "hidden from /proc: 0" (cgroup.procs prints out-of-namespace tasks as 0). With `hidepid=2`: Critical for the namespace's root-owned PIDs 1 and 6. Branch: no finding with `hidepid=0`; a blind entry naming `hidepid=invisible` with `2` or `invisible`. |
+| Symlinked startup files on wopr | Persistence group, unprivileged, `--dry-run`. 1.21.0 checked 729 files; the branch checks 735, and the only new findings are Medium `unowned-unit` for `nix-daemon.service` and `nix-daemon.socket`, links into `/nix/var/nix/profiles/default`. The other 21 links in `/etc/systemd/system` and `/usr/lib/systemd/system` point into the scanned directories or to `/dev/null` and add nothing. |
+| Locale | `LANG=de_DE.UTF-8 LANGUAGE=de`: `pacman -Qo /usr/bin/ls` printed `ist in coreutils 9.12-3 enthalten` directly and `is owned by` through `command.run(capture=True)`. apt was not measured (no apt on wopr). |
+| Regression tests against 1.21.0 | Each new behaviour test was run against the unmodified source: 3 of 3 dashboard, 5 of 7 action-failure (2 are guards), 8 of 12 compromise (4 are guards) failed there and pass on the branch. |
+| Suite | 1,833 passed, 6 skipped (optional web, no NiceGUI in the core venv); Ruff passed. Web suite under the optional-web venv: 46 passed with the known Starlette deprecation warning. Python 3.11 to 3.13 were not available locally; changed files parse under the 3.11 grammar and CI runs the matrix. |
+
+Not done in this pass: the disposable VM matrix, distro package builds, and any run as
+real root on a physical host. The identity drop was exercised as namespace root only.
+
+The first CI run on PR #2 failed one test on Python 3.11 to 3.14. The test left
+`ctx.root` at `/`, so on the Ubuntu runner Debian's orphan fallback read the runner's
+real `/var/lib/dpkg/status`, found inferred orphans and, under `--yes`, added a summary
+warning. The new failed-command rule backed off on any warning, so the failed
+`apt-get autoremove` went unreported. wopr has no dpkg status file, so it passed here.
+Reproduced locally with a fixture status file; the rule now backs off under `--yes`
+only when the handler already added a failure line, and the test uses a scratch root.

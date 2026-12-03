@@ -82,7 +82,8 @@ import os
 import re
 from pathlib import Path
 
-from . import HIGH, LOW, MEDIUM, CheckResult, Finding, is_regular_file
+from . import (HIGH, LOW, MEDIUM, CheckResult, Finding, followed_file, followed_files,
+               is_regular_file)
 from . import baseline, cron
 from .users import real_users
 
@@ -224,30 +225,25 @@ _PREFIXES = "-@+!:"
 
 
 def _unit_files(root: Path) -> list[Path]:
-    """Real unit files, of every type in :data:`UNIT_SUFFIXES`, in the system dirs.
+    """Unit files, of every type in :data:`UNIT_SUFFIXES`, in the system dirs.
 
-    **Symlinks are excluded, and that is the difference between 2 findings and 41.** A
-    recursive listing of `/etc/systemd/system` on the reference machine returns 41
-    entries; ten are symlinks and the rest live in `.wants/`/`.requires/` subdirectories.
-    Both are what `systemctl enable` creates — they carry no content of their own and
-    each points at a unit that is examined here anyway, on its own merits.
+    **Links into these directories are not counted twice, and that is the difference
+    between 2 findings and 41.** A recursive listing of `/etc/systemd/system` on the
+    reference machine returns 41 entries; ten are symlinks and the rest live in
+    `.wants/`/`.requires/` subdirectories. Both are what `systemctl enable` creates, and
+    a link to a unit in one of these directories is examined there on its own merits.
+    A link that leads anywhere else is followed and its target examined instead: see
+    :func:`fettle.compromise.followed_file`, which also skips `/dev/null` masks.
     """
-    found: list[Path] = []
+    candidates: list[Path] = []
     for rel in UNIT_DIRS:
         directory = root / rel
         try:
             entries = sorted(directory.iterdir())
         except OSError:
             continue
-        for path in entries:
-            if path.suffix not in UNIT_SUFFIXES:
-                continue
-            # is_regular_file() excludes symlinks and never raises — see its
-            # docstring for why the second half matters here specifically.
-            if not is_regular_file(path):
-                continue
-            found.append(path)
-    return found
+        candidates += [p for p in entries if p.suffix in UNIT_SUFFIXES]
+    return followed_files(root, candidates, skip_dirs=UNIT_DIRS)
 
 
 def _read(path: Path) -> str:
@@ -421,9 +417,9 @@ def _inventory_subjects(root: Path) -> list[tuple[Path, str]]:
             entries = sorted((root / rel).iterdir())
         except OSError:
             continue
-        subjects += [(p, "script") for p in entries if is_regular_file(p)]
-    rc = root / "etc/rc.local"
-    if is_regular_file(rc):
+        subjects += [(p, "script") for p in followed_files(root, entries)]
+    rc = followed_file(root, root / "etc/rc.local")
+    if rc is not None:
         subjects.append((rc, "script"))
     try:
         entries = sorted((root / "run/systemd/system").iterdir())
@@ -485,7 +481,7 @@ def _startup_scripts(backend, ctx, res: CheckResult) -> None:
             continue
         except OSError:
             continue          # not present on this distribution, which is the norm
-        subjects.extend((p, what) for p in entries if is_regular_file(p))
+        subjects.extend((p, what) for p in followed_files(root, entries))
 
     res.checked += len(subjects)
     if subjects:
@@ -518,8 +514,11 @@ def _rc_local(backend, ctx, res: CheckResult) -> None:
     without the execute bit, and the other three hosts do not have it at all. The state
     worth reporting is the one where it would actually run and nothing accounts for it.
     """
-    path = ctx.root / "etc/rc.local"
-    if not is_regular_file(path):
+    # Followed, not tested with is_regular_file. On EL9 /etc/rc.local is normally a
+    # link to rc.d/rc.local (not measured here), so a regular-file test may have
+    # skipped this check on that whole family.
+    path = followed_file(ctx.root, ctx.root / "etc/rc.local")
+    if path is None:
         return
     res.checked += 1
     if not os.access(path, os.X_OK):
@@ -543,7 +542,7 @@ def _dropin_files(root: Path) -> list[Path]:
             entries = sorted((root / rel).glob(DROPIN_GLOB))
         except OSError:
             continue
-        found.extend(p for p in entries if is_regular_file(p))
+        found.extend(followed_files(root, entries))
     return found
 
 
@@ -692,10 +691,14 @@ def _user_units(ctx, res: CheckResult) -> None:
             continue
         except OSError:
             continue                      # no user units at all — the common case
-        for path in entries:
-            if path.suffix not in UNIT_SUFFIXES:
+        for link in entries:
+            if link.suffix not in UNIT_SUFFIXES:
                 continue
-            if not is_regular_file(path):
+            # `systemctl --user link` leaves a link here to a unit anywhere; a link to
+            # a packaged user unit is the package's, not this user's.
+            path = followed_file(ctx.root, link,
+                                 skip_dirs=("usr/lib/systemd/user", "etc/systemd/user"))
+            if path is None:
                 continue
             res.checked += 1
             body = _read(path)

@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import is_directory, is_regular_file
+from . import followed_files, is_directory, is_regular_file
 
 # `m h dom mon dow` — or one of cron's shorthand tokens, which replace all five.
 _SHORTHAND = ("@reboot", "@yearly", "@annually", "@monthly", "@weekly", "@daily",
@@ -65,14 +65,19 @@ def _readable(path: Path) -> str:
         return ""
 
 
-def _entries(directory: Path) -> list[Path]:
+def _entries(root: Path, directory: Path) -> list[Path]:
+    """The job files in *directory*, a symlinked one judged by its target.
+
+    Links used to be dropped. ``/etc/cron.daily/microsoft-edge`` on wopr is a link to
+    ``/opt/microsoft/msedge/cron/microsoft-edge``, and run-parts runs it like any other
+    file, so a link there to an unowned script was a job nothing examined.
+    """
     try:
-        return [p for p in sorted(directory.iterdir())
-                if is_regular_file(p)
-                and not p.name.startswith(".")
-                and not p.name.endswith(_IGNORED_SUFFIXES)]
+        names = [p for p in sorted(directory.iterdir())
+                 if not p.name.startswith(".") and not p.name.endswith(_IGNORED_SUFFIXES)]
     except OSError:
         return []
+    return followed_files(root, names)
 
 
 def unreadable(root: Path, dirs) -> list[str]:
@@ -141,7 +146,7 @@ def system_jobs(root: Path) -> list[tuple[Path, list[str]]]:
     jobs: list[tuple[Path, list[str]]] = []
     for rel in SYSTEM_CRON_DIRS:
         directory = root / rel
-        for path in _entries(directory):
+        for path in _entries(root, directory):
             text = _readable(path)
             # cron.d entries are crontabs with a user column; run-parts directories
             # hold plain executables.
@@ -160,7 +165,7 @@ def user_jobs(root: Path) -> list[tuple[Path, list[str]]]:
     jobs: list[tuple[Path, list[str]]] = []
     seen: set[Path] = set()
     for rel in USER_CRON_DIRS:
-        for path in _entries(root / rel):
+        for path in _entries(root, root / rel):
             if path in seen:
                 continue                   # crontabs/ nests inside cron/ on Debian
             seen.add(path)
@@ -178,7 +183,7 @@ def at_jobs(root: Path) -> list[Path]:
     """
     found: list[Path] = []
     for rel in AT_DIRS:
-        found.extend(p for p in _entries(root / rel)
+        found.extend(p for p in _entries(root, root / rel)
                      if p.name not in (".SEQ", ".lockfile"))
     return found
 

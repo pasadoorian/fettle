@@ -340,6 +340,40 @@ Update with a plain `git pull`. To drop it in for the old updater:
 ln -sf ~/src/fettle/bin/fettle ~/update.sh
 ```
 
+### Optional: the web UI (experimental)
+
+`fettle web` is the one command that needs a third-party library,
+[NiceGUI](https://nicegui.io/). Everything else runs under a bare `python3`, so run
+`fettle web` from its own virtual environment rather than installing NiceGUI into the
+system interpreter. Without it, `fettle web` stops with `fettle web needs the web extra`.
+
+Create the environment once, from the checkout. The setup script installs the reviewed
+versions pinned in `constraints/`:
+
+```sh
+cd ~/src/fettle
+FETTLE_DEV_ENV=venv-fettle-web scripts/setup-dev.sh --web   # stale-flag-ok: setup script option
+```
+
+The launcher runs whichever interpreter `FETTLE_PYTHON` names, so an alias points
+`fettle web` at that environment. Add it to `~/.bashrc` or `~/.zshrc`:
+
+```sh
+alias fettle-web='FETTLE_PYTHON="$HOME/src/fettle/venv-fettle-web/bin/python" fettle web'
+```
+
+Then start it with `fettle-web` (options pass through, for example
+`fettle-web --port 8090`) and open `http://127.0.0.1:8080` by typing the address or from
+a bookmark. A page opened from another site or by a browser extension is refused, because
+the UI only accepts same-origin requests. Actions you start from the page run under the
+same interpreter, including the ones that use sudo.
+
+Use an alias rather than exporting `FETTLE_PYTHON` in your shell. An exported value
+moves every fettle command onto the virtual environment, including the sudo re-exec,
+and the rest of fettle is meant to run under the system `python3`. The alias applies to
+a checkout only: the launcher installed by the deb, rpm and Arch packages does not read
+`FETTLE_PYTHON`.
+
 ### Optional: the zipapp
 
 One file that runs under any python 3.11+, with nothing to install — the fallback for
@@ -460,7 +494,7 @@ missing or dynamic inputs are coverage gaps. See [AUR build review](docs/aur-bui
 for commands, severity and limits.
 
 The experimental web UI requires a loopback bind and same-origin HTTP/WebSocket
-requests. WebSocket Origin is required, overlapping actions are rejected, and submitted
+requests; [Optional: the web UI](#optional-the-web-ui-experimental) explains how to run it. WebSocket Origin is required, overlapping actions are rejected, and submitted
 sudo passwords clear after confirmation. Read-only buttons run with unprivileged
 coverage; previews and browser QA are not proof that privileged hardware checks ran.
 

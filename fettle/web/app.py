@@ -22,6 +22,7 @@ from functools import partial
 from nicegui import app, ui
 from fastapi.responses import HTMLResponse
 
+from .. import remote
 from . import data, runner
 from .guard import LOCAL_HOSTS, LocalOriginGuard
 
@@ -214,6 +215,12 @@ def _remote_page() -> None:
     async def _remote(target: str, tokens: list[str], header: str, footer: str) -> None:
         if state["busy"]:
             ui.notify("a run is already in progress")
+            return
+        why = remote.target_problem(target)
+        if why:
+            # Checked here, not only in `fettle remote`: an option placed where HOST
+            # goes is parsed as one before that check is ever reached.
+            log.push(f"[!] refusing host {target!r}: {why}.")
             return
         state["busy"] = True
         log.push(f"\n$ {header}")

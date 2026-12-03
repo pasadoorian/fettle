@@ -929,3 +929,14 @@ def test_multiline_dependency_fields_are_folded():
                    "Package: someapp\nStatus: install ok installed\n"
                    "Depends: libc6,\n libfoo1 (>= 1.0)\nDescription: x")
     assert orphaned_libraries(text) == []
+
+
+
+def test_pending_upgrades_failure_is_not_an_empty_answer():
+    import pytest
+
+    from fettle.backends.base import QueryFailed
+    with patch("fettle.command.run", return_value=command.Proc(100, "", "E: lists broken")), \
+         patch("fettle.command.which", return_value=True), \
+         pytest.raises(QueryFailed, match="E: lists broken"):
+        DebianBackend().pending_upgrades(_ctx())

@@ -8,6 +8,8 @@ two formats differ in ways that broke a naive parser, so both are pinned here.
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from fettle import command
 from fettle.backends.base import Context
 from fettle.backends.rhel import RhelBackend
@@ -152,14 +154,19 @@ def test_no_updates_is_empty_not_an_error():
     assert got == []
 
 
-def test_a_real_failure_yields_no_upgrades():
-    got, _ = _run({("dnf", "check-update"): (1, ""), ("rpm", "-qa"): _RPM})
-    assert got == []
+def test_a_real_failure_is_not_an_empty_answer():
+    """It returned [], and upgrade-check printed "system is up to date" and exited 0
+    on a host whose dnf check-update had failed (2026-12 review)."""
+    from fettle.backends.base import QueryFailed
+    with pytest.raises(QueryFailed, match="dnf check-update exited 1"):
+        _run({("dnf", "check-update"): (1, ""), ("rpm", "-qa"): _RPM})
 
 
-def test_no_dnf_yields_no_upgrades():
-    with patch("fettle.command.which", return_value=False):
-        assert RhelBackend().pending_upgrades(_ctx()) == []
+def test_no_dnf_is_not_an_empty_answer():
+    from fettle.backends.base import QueryFailed
+    with patch("fettle.command.which", return_value=False), \
+         pytest.raises(QueryFailed, match="dnf is not installed"):
+        RhelBackend().pending_upgrades(_ctx())
 
 
 # -- pending_transaction -----------------------------------------------------

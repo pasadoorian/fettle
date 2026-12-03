@@ -17,7 +17,6 @@ import urllib.parse
 from pathlib import Path
 
 from . import reports as _reports
-from .util import chown_to_user
 
 _NAME_RE = re.compile(r"^(?P<tool>.+)-(?P<ts>\d{8}-\d{6})(?:-\d+)?$")
 _esc = html.escape
@@ -140,6 +139,12 @@ def _valid_payload(data: dict) -> bool:
     for key in ("band_tally", "level_counts"):
         if any(type(v) is not int or v < 0 for v in (data.get(key) or {}).values()):
             return False
+    # The hardening scan counters are printed into the card as numbers. A remote host's
+    # JSON is stored byte for byte, so a string here was markup on the dashboard.
+    scan = data.get("scan") or {}
+    if any(type(scan[k]) is not int for k in ("total", "analyzed", "static", "unreadable")
+           if k in scan):
+        return False
     if "text" in data and not isinstance(data["text"], str):
         return False
     for key in ("findings", "axes", "groups"):
@@ -465,8 +470,11 @@ def _render_hardening(data: dict) -> str:
     chips = "".join(f'<span class="chip b-{b}">{tally.get(b,0)} {b}</span>'
                     for b in _BANDS if tally.get(b))
     scan = data.get("scan") or {}
-    meta = (f'<div class="muted">scanned {scan.get("analyzed",0)} binaries · '
-            f'{scan.get("static",0)} static skipped</div>')
+    # Escaped although _valid_payload already insists on ints: this is the one place
+    # these values reach HTML, and a renderer called on unvalidated data must not
+    # depend on a check made somewhere else.
+    meta = (f'<div class="muted">scanned {_esc(str(scan.get("analyzed", 0)))} binaries · '
+            f'{_esc(str(scan.get("static", 0)))} static skipped</div>')
     rows = ""
     shown = 0
     for p in data.get("packages", []):
@@ -1353,13 +1361,12 @@ def build(ctx, *, open_browser: bool = False, now=None) -> Path:
     """Regenerate `<base>/report.html` from all stored JSON. Returns its path."""
     base, _ = _reports._settings(ctx)
     out_path = base / "report.html"
-    base.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(render_page(ctx, base=base, now=now))
-    try:
-        out_path.chmod(0o600)
-    except OSError:
-        pass
-    chown_to_user(out_path, getattr(ctx, "sudo_user", None))
+    # The stored JSON is read as its owner too. Under `sudo fettle report` a root read
+    # would follow a planted `x.json -> /root/...` and copy it into a page the user owns.
+    with _reports.as_owner(ctx):
+        page = render_page(ctx, base=base, now=now)
+        base.mkdir(parents=True, exist_ok=True)
+    _reports.atomic_text(out_path, page, ctx)
     if open_browser:
         try:
             import webbrowser
@@ -1395,10 +1402,8 @@ def backfill(ctx) -> int:
                 else:
                     env["data"] = {"text": body}
                 try:
-                    js.write_text(json.dumps(env, indent=2) + "\n")
-                    js.chmod(0o600)
+                    _reports.atomic_text(js, json.dumps(env, indent=2) + "\n", ctx)
                 except OSError:
                     continue
-                chown_to_user(js, getattr(ctx, "sudo_user", None))
                 n += 1
     return n

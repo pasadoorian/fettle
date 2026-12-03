@@ -512,6 +512,33 @@ def _compromise_check(backend: "PackageBackend", ctx: "Context") -> None:
     audit.run(backend, ctx)
 
 
+def _unreported_failures(ctx: "Context", failed: list[str]) -> None:
+    """Report commands that failed inside a handler that said nothing about them.
+
+    ``Context.execute`` has recorded every failed command since it was written, so that
+    a backend could not forget. Only ``clean``, ``update``, ``only-update`` and the two
+    Arch rebuilds ever read the record, though, so everything else could still forget:
+    a ``pacman -Rsn``, ``apt-get purge`` or ``dnf remove`` that exited 1 under ``--yes``
+    printed "nothing was removed." and the digest signed off ``✓ nothing to report``.
+    Found in the 2026-12 review.
+
+    Same rule ``_update`` uses: under ``--yes`` there was no prompt to decline, so it
+    is a failure; without it, pacman, apt and dnf exit non-zero on "no" as well, so it
+    is a warning that does not change the exit status.
+    """
+    if not failed:
+        return
+    out = ctx.output
+    tools = ", ".join(sorted(set(failed)))
+    if ctx.assume_yes:
+        out.summary_fail(f"did NOT complete: {tools} failed; see the errors above",
+                         kind=FAILED)
+    else:
+        out.summary_warn(f"did not complete: {tools} stopped without finishing. If "
+                         "you declined its prompt, nothing was changed; otherwise see "
+                         "the errors above.")
+
+
 def run(actions: list[str], backend: "PackageBackend", ctx: "Context") -> None:
     out = ctx.output
     out.step_total = len(actions)
@@ -528,6 +555,8 @@ def run(actions: list[str], backend: "PackageBackend", ctx: "Context") -> None:
             continue
         before = out.summary_size()
         failures_before = len(out.failures_of(FAILED, BLIND, FOUND))
+        problems_before = out.problem_count()
+        commands_before = len(ctx.failed_commands)
         try:
             result = handler(backend, ctx)
             if isinstance(result, Result):
@@ -536,6 +565,16 @@ def run(actions: list[str], backend: "PackageBackend", ctx: "Context") -> None:
                                      kind=result.failure_kind)
                 elif result.ok and result.summary and out.summary_size() == before:
                     out.summary_add(result.summary)
+            # Under --yes this would report a failure, so it backs off only if the
+            # handler already reported one. Any warning used to count, and on CI's
+            # Ubuntu runner an unrelated one in the same action (inferred orphans not
+            # purged under --yes) hid a failed `apt-get autoremove`. Without --yes it
+            # would add a warning, so any warning or failure the handler added already
+            # says it, the way `update` does.
+            reported = (len(out.failures_of(FAILED, BLIND, FOUND)) > failures_before
+                        if ctx.assume_yes else out.problem_count() > problems_before)
+            if not reported:
+                _unreported_failures(ctx, ctx.failed_commands[commands_before:])
         except NotImplementedError:
             out.note(f"'{name}' not yet implemented for the {backend.name} backend")
             out.summary_warn(f"did NOT run — the {backend.name} backend does not "

@@ -157,16 +157,31 @@ def build_zipapp(dest: Path) -> None:
         zipapp.create_archive(stage, dest)
 
 
-def _valid_host(host: str) -> bool:
-    """Reject a host ssh/scp would read as an option rather than a destination.
+def target_problem(host: str) -> str:
+    """Why *host* cannot be used as an ssh destination, or ``""`` if it can.
 
-    The value comes from your own config or CLI, so this is defence-in-depth, not
-    a trust boundary — but an entry like ``-oProxyCommand=...`` would otherwise be
-    parsed as an option and run a command locally.
+    A leading ``-`` is read as an option, and an entry like ``-oProxyCommand=...`` runs
+    a command locally. Whitespace cannot be part of a destination, so it means the text
+    was something else. Shared with the web UI's ad-hoc host box, where the value is
+    typed into a page rather than read from your own config: placed first after
+    ``remote``, ``--ssh-arg=-oProxyCommand=...`` was accepted as an ssh option before
+    HOST, and the next action word became the host.
     """
-    if not host or host.startswith("-"):
-        print(f"Error: refusing invalid remote host {host!r} "
-              "(a leading '-' would be read as an ssh option)", file=sys.stderr)
+    if not host:
+        return "no host given"
+    if host.startswith("-"):
+        return "a leading '-' would be read as an ssh option"
+    if any(c.isspace() for c in host):
+        return "a host name cannot contain whitespace"
+    return ""
+
+
+def _valid_host(host: str) -> bool:
+    """Print why *host* is refused and return False, or return True. See
+    :func:`target_problem`."""
+    why = target_problem(host)
+    if why:
+        print(f"Error: refusing invalid remote host {host!r} ({why})", file=sys.stderr)
         return False
     return True
 

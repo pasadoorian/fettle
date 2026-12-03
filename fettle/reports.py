@@ -1,7 +1,7 @@
 """Central report/log storage under ``~/.fettle/{reports,logs}/<host>/``.
 
-Every report is timestamped (never clobbered), ``0600``, owned by the invoking
-user, and rotated to keep the newest N per ``(host, type)``. ``<host>`` is
+Every report is timestamped (never clobbered), ``0600``, written with the invoking
+user's identity even when fettle runs as root (see :func:`as_owner`), and rotated to keep the newest N per ``(host, type)``. ``<host>`` is
 ``local`` for a local run or the target hostname for a remote-driven one, so each
 host keeps its own independent history.
 
@@ -21,7 +21,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from .util import chown_to_user
+from .util import writing_as
 
 # 10, not 5: retention is also the length of the dashboard's history, and the
 # delta compares against the newest report from an EARLIER DAY. Five rotates
@@ -53,6 +53,16 @@ def _user_home(ctx) -> Path:
     return getattr(ctx, "user_home", None) or Path.home()
 
 
+def as_owner(ctx):
+    """Perform the enclosed writes as the user who owns the report tree.
+
+    See :func:`fettle.util.writing_as`. Every function here that creates, replaces,
+    reads back or removes a file under the tree goes through this, so a symlink planted
+    anywhere along the path is resolved with the user's permissions rather than root's.
+    """
+    return writing_as(getattr(ctx, "sudo_user", None))
+
+
 def host_tag(host: str | None) -> str:
     """Filesystem-safe subdir name for a host; ``local`` for a local run."""
     if not host or host == "local":
@@ -69,20 +79,22 @@ def _dir(ctx, kind: str, host: str) -> Path:
     """Ensure ``<base>/<kind>/<host>`` exists as 0700, owned by the user."""
     base, _ = _settings(ctx)
     target = base / kind / host_tag(host)
-    sudo_user = getattr(ctx, "sudo_user", None)
-    if any(level.is_symlink() for level in (base, base / kind, target)):
-        raise OSError("refusing a symlink in the report storage directory")
-    base.mkdir(parents=True, exist_ok=True)
-    for level in (base, base / kind, target):
-        try:
-            level.mkdir(exist_ok=True)
-        except OSError:
-            pass
-        try:
-            os.chmod(level, 0o700)
-        except OSError:
-            pass
-        chown_to_user(level, sudo_user)  # never leave a root-owned dir in ~
+    with as_owner(ctx):
+        # Kept although the identity drop already makes a link into a root-owned
+        # directory harmless: a link to another directory the user owns would still be
+        # followed, and the tree is documented as plain directories.
+        if any(level.is_symlink() for level in (base, base / kind, target)):
+            raise OSError("refusing a symlink in the report storage directory")
+        base.mkdir(parents=True, exist_ok=True)
+        for level in (base, base / kind, target):
+            try:
+                level.mkdir(exist_ok=True)
+            except OSError:
+                pass
+            try:
+                os.chmod(level, 0o700)
+            except OSError:
+                pass
     return target
 
 
@@ -120,9 +132,13 @@ def entry_key(path: Path) -> tuple[str, int]:
 def writer_lock(directory: Path, ctx):
     """Serialize stem allocation and rotation for writers in this host directory."""
     lock = directory / ".writer.lock"
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with as_owner(ctx):
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
     try:
-        _secure(lock, ctx)
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -136,15 +152,16 @@ def atomic_text(path: Path, text: str, ctx) -> None:
 
 def atomic_bytes(path: Path, content: bytes, ctx) -> None:
     """Private atomic publication, also used for reports fetched from a remote."""
-    fd, raw = tempfile.mkstemp(prefix=".fettle-", dir=path.parent)
-    temporary = Path(raw)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-        _secure(temporary, ctx)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    with as_owner(ctx):
+        fd, raw = tempfile.mkstemp(prefix=".fettle-", dir=path.parent)
+        temporary = Path(raw)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o600)   # mkstemp's 0600, made explicit
+                stream.write(content)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _json_enabled(ctx) -> bool:
@@ -156,15 +173,6 @@ def _json_enabled(ctx) -> bool:
     if isinstance(val, bool):
         return val
     return str(val).strip().lower() not in ("false", "0", "no", "off")
-
-
-def _secure(path: Path, ctx) -> None:
-    """0600 + chown to the invoking user (the whole ~/.fettle tree is owner-only)."""
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    chown_to_user(path, getattr(ctx, "sudo_user", None))
 
 
 def invocation() -> str:
@@ -224,19 +232,18 @@ def maybe_legacy_note(ctx) -> None:
     out.note(f"reports now live under {base}/reports/<host>/ — your old "
              f"{sample} is left as-is; delete it when you're ready")
     try:
-        base.mkdir(parents=True, exist_ok=True)
-        os.chmod(base, 0o700)
-        marker.write_text("")
-        os.chmod(marker, 0o600)  # keep the whole ~/.fettle tree owner-only
-        chown_to_user(base, getattr(ctx, "sudo_user", None))
-        chown_to_user(marker, getattr(ctx, "sudo_user", None))
+        with as_owner(ctx):
+            base.mkdir(parents=True, exist_ok=True)
+            os.chmod(base, 0o700)
+            marker.write_text("")
+            os.chmod(marker, 0o600)  # keep the whole ~/.fettle tree owner-only
     except OSError:
         pass
 
 
 def write_report(name: str, body: str, ctx, *, host: str = "local", now=None,
                  data=None) -> Path:
-    """Write ``~/.fettle/reports/<host>/<name>-<ts>.txt`` (0600, chowned, rotated),
+    """Write ``~/.fettle/reports/<host>/<name>-<ts>.txt`` (0600, written as the user, rotated),
     plus a ``.json`` sibling (unless ``[reports] json = false``). ``data`` is the
     structured payload for the JSON; when omitted it falls back to the text body.
     Returns the ``.txt`` path."""
@@ -252,7 +259,8 @@ def write_report(name: str, body: str, ctx, *, host: str = "local", now=None,
             atomic_text(js, json.dumps(envelope(name, host, ts, data=data, body=body),
                                       indent=2) + "\n", ctx)
         _, keep = _settings(ctx)
-        prune(directory, name, keep)
+        with as_owner(ctx):
+            prune(directory, name, keep)
     return txt
 
 

@@ -139,3 +139,30 @@ def test_model_authored_commands_are_attributed(capsys, monkeypatch):
     _rc, text = _verdict_run(capsys, monkeypatch, "caution")
     assert "suggested by the model — verify before running" in text
     assert "pacman -Syu --ignore linux" in text
+
+
+
+# -- a failed package query is not "up to date" (2026-12 review) --------------------
+class _FailingBackend:
+    def pending_upgrades(self, ctx):
+        from fettle.backends.base import QueryFailed
+        raise QueryFailed("dnf check-update exited 1: Curl error (6)")
+
+
+def test_a_failed_query_is_blind_not_up_to_date(capsys):
+    with patch("fettle.cli.detect", return_value=_FailingBackend()):
+        rc = cli_main(["upgrade-check", "--no-config"])
+    cap = capsys.readouterr()
+    assert rc == 1
+    assert "up to date" not in cap.out
+    assert "could NOT tell what is pending" in cap.out
+    assert "Curl error (6)" in cap.err
+
+
+def test_collect_from_a_host_whose_query_failed_emits_no_snapshot(capsys):
+    with patch("fettle.cli.detect", return_value=_FailingBackend()), \
+         patch("fettle.ai.upgrade_check.analyze") as analyze:
+        rc = cli_main(["upgrade-check", "--collect", "--no-config"])
+    cap = capsys.readouterr()
+    assert rc == 1 and cap.out == ""          # the controller sees "could not collect"
+    analyze.assert_not_called()

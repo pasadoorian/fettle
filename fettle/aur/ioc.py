@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from ..util import chown_to_user
+from ..util import writing_as
 
 DEFAULT_BASE = "https://raw.githubusercontent.com/lenucksi/aur-malware-check/HEAD/data"
 DEFAULT_CAMPAIGNS = ("aur-infected", "chaos-rat", "russian-spam")
@@ -61,7 +61,7 @@ class IOC:
         self.base = base
         self.campaigns = list(campaigns)
         self.ttl = ttl
-        self.owner = owner  # chown cache files back to this user (root-run safety)
+        self.owner = owner  # cache files are written as this user (root-run safety)
         # Feeds served from a stale cache, and feeds that could not be obtained at all.
         # A scan is only as current as its worst feed, and the caller has to be able to
         # say so instead of reporting a confident "clean".
@@ -98,10 +98,10 @@ class IOC:
         text, status = _fetch(url)
         if text:
             try:
-                self.cache_dir.mkdir(parents=True, exist_ok=True)
-                fp.write_text(text)
-                chown_to_user(self.cache_dir, self.owner)  # don't leave root-owned
-                chown_to_user(fp, self.owner)
+                # As the owner, not as root then chowned: see util.writing_as.
+                with writing_as(self.owner):
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(text)
             except OSError:
                 pass
             return text

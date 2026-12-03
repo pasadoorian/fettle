@@ -148,12 +148,11 @@ def save(path: Path, entries: dict, *, now=None, ctx=None) -> bool:
     """
     payload = {"version": VERSION, "taken": int(now if now is not None else time.time()),
                "entries": entries}
+    from ..reports import as_owner, atomic_text
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
-        from ..reports import atomic_text
-        from ..util import chown_to_user
-        chown_to_user(path.parent, getattr(ctx, "sudo_user", None))
+        with as_owner(ctx):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(path.parent, 0o700)
         atomic_text(path, json.dumps(payload), ctx)
     except OSError:
         return False

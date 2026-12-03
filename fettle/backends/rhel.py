@@ -38,8 +38,8 @@ from pathlib import Path
 
 from .. import command, reports, util
 from ..util import matches_any
-from .base import (Context, PackageBackend, Result, Transaction, TxItem,
-                   is_regenerated)
+from .base import (Context, PackageBackend, QueryFailed, Result, Transaction, TxItem,
+                   is_regenerated, query_failure)
 
 _SYSTEM_UPDATERS = {"dnf", "none"}
 _FLATPAK_UPDATERS = {"flatpak", "none"}
@@ -424,10 +424,10 @@ class RhelBackend(PackageBackend):
         0 means nothing to do and anything else is a real failure.
         """
         if not command.which("dnf"):
-            return []
+            raise QueryFailed("dnf is not installed, so pending upgrades could not be listed")
         proc = command.run(["dnf", "check-update"], capture=True)
         if proc.returncode not in (0, 100):
-            return []
+            raise QueryFailed(query_failure("dnf check-update", proc))
         installed = self._installed_versions()
         return [(label, installed.get(label, ""), new)
                 for label, new in _parse_check_update(proc.stdout or "")]

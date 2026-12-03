@@ -86,10 +86,23 @@ def _pids(root: Path) -> list[str]:
 
 
 def _exe(root: Path, pid: str) -> str:
+    return _exe_or_why(root, pid)[0]
+
+
+def _exe_or_why(root: Path, pid: str) -> tuple[str, str]:
+    """``(target, "")``, or ``("", "denied")`` / ``("", "gone")`` when there is none.
+
+    The two empty answers mean opposite things. ENOENT is a kernel thread (no
+    executable) or a process that exited mid-scan, and there was nothing to see.
+    EACCES is another user's process read without root, and there was something we
+    could not see.
+    """
     try:
-        return os.readlink(root / f"proc/{pid}/exe")
+        return os.readlink(root / f"proc/{pid}/exe"), ""
+    except PermissionError:
+        return "", "denied"
     except OSError:
-        return ""
+        return "", "gone"
 
 
 def _cmdline(root: Path, pid: str) -> str:
@@ -110,18 +123,31 @@ def _executables(backend, ctx, res: CheckResult) -> None:
         res.blind.append(("running processes",
                           "/proc could not be listed — nothing was examined", ""))
         return
-    res.checked += len(pids)
-
     memfd: list[tuple[str, str]] = []
     deleted: dict[str, list[str]] = {}
+    denied = 0
     for pid in pids:
-        target = _exe(root, pid)
+        target, why = _exe_or_why(root, pid)
+        if why == "denied":
+            denied += 1
+            continue
         if not target:
             continue
         if target.startswith("/memfd:"):
             memfd.append((pid, target))
         elif target.endswith(" (deleted)"):
             deleted.setdefault(target[: -len(" (deleted)")], []).append(pid)
+
+    # Only what was read counts as checked. Every PID used to be counted and the
+    # unreadable ones skipped in silence, so an unprivileged run reported all of them
+    # examined, and a root-owned process running from memory came out clean.
+    # (readlink on /proc/1/exe as an ordinary user: PermissionError, measured on wopr.)
+    res.checked += len(pids) - denied
+    if denied:
+        res.blind.append((
+            f"{denied} of {len(pids)} running process(es)",
+            "their executables belong to other users and cannot be read without root, "
+            "so one running from memory or from a deleted file would not be seen", ""))
 
     for pid, target in memfd:
         res.findings.append(Finding(

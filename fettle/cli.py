@@ -572,6 +572,8 @@ def _reexec_with_sudo(args: argparse.Namespace | None = None) -> None:  # pragma
         pkg_parent = str(Path(__file__).resolve().parent.parent)
         existing = os.environ.get("PYTHONPATH")
         pythonpath = pkg_parent + (os.pathsep + existing if existing else "")
+    from . import runlog
+    runlog.abandon_for_reexec()
     os.execvp("sudo", _reexec_argv(args, pythonpath))
 
 
@@ -1056,7 +1058,7 @@ def _run_upgrade_check(argv: list[str]) -> int:
     from .ai import snapshot as ai_snapshot
     from .ai import upgrade_check as uc
     from .ai.client import resolve_auth
-    from .backends.base import Context
+    from .backends.base import Context, QueryFailed
 
     args = upgrade_check_parser().parse_args(argv)
 
@@ -1097,20 +1099,34 @@ def _run_upgrade_check(argv: list[str]) -> int:
     if args.collect:
         # Gather + emit JSON ONLY (stdout stays clean for the caller to parse);
         # rootless, no Anthropic call. Warnings/errors above went to stderr.
-        print(ai_snapshot.gather(ctx, backend).to_json())
+        try:
+            print(ai_snapshot.gather(ctx, backend).to_json())
+        except QueryFailed as exc:
+            # Nothing on stdout and a non-zero exit: the controller reports a host it
+            # could not collect from as blind (_remote_upgrade_check).
+            out.err(f"could not list pending upgrades: {exc}")
+            return 1
         return 0
 
     out.section("Upgrade check")
     out.warn("experimental feature — still under testing; verify its advice before "
              "acting on it.")
-    pending = backend.pending_upgrades(ctx)
+    try:
+        pending = backend.pending_upgrades(ctx)
+    except QueryFailed as exc:
+        # This used to be an empty list, and an empty list printed "system is up to
+        # date" and exited 0 on a host where the package query had failed.
+        out.warn(f"could not list pending upgrades: {exc}")
+        out.summary_fail("upgrade check could NOT tell what is pending: the package "
+                         "query failed, see the warning above", kind=BLIND)
+        return _finish(1)
     if not pending:
         out.ok("system is up to date — nothing to upgrade.")
         out.summary_add("upgrade check: nothing pending")
         return _finish(0)
 
     out.note(f"{len(pending)} package(s) pending; gathering system details (inxi)...")
-    snap = ai_snapshot.gather(ctx, backend)
+    snap = ai_snapshot.gather(ctx, backend, pending=pending)
 
     if resolve_auth(cfg) is None:
         out.warn("no API key set (ANTHROPIC_API_KEY or config ai_api_key) — "

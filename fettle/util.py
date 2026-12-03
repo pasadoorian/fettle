@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
-import shutil
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -196,11 +196,62 @@ def matches_any(name: str, patterns) -> bool:
     return any(fnmatch.fnmatchcase(name, p) for p in patterns if p)
 
 
-def chown_to_user(path: Path, user: str | None) -> None:
-    """Best-effort chown a file back to the invoking user; ignore failure."""
-    if not user:
+@contextmanager
+def writing_as(user: str | None):
+    """Run the enclosed file operations with *user*'s identity, then restore root.
+
+    **Why.** fettle runs as root and writes into the invoking user's home
+    (``~/.fettle``, ``~/.cache/fettle``). Anything running as that user can replace a
+    directory on that path with a symlink, and root follows it. Measured against 1.21.0
+    as root in a user namespace, with uid 1000 as the user: a pre-planted
+    ``~/.cache/fettle`` link to a root-owned 0755 directory got the AUR maintainer
+    snapshot written into it **and the directory itself chowned to the user**; a
+    ``run-*.txt`` swapped mid-run for a link to a root-only 0600 file had that file's
+    contents copied into the user's ``run-*.json`` and its ownership handed to the
+    user. Both attacks fail with this in place; ``tests/test_root_writes.py`` repeats the
+    measurement wherever user namespaces are available. Checking each path component
+    for a symlink
+    leaves a race at every level. Writing *as the user* hands the check to the kernel:
+    a write through a link into ``/etc`` fails with EACCES, and what is written comes
+    out owned by the user without any chown at all, which is why the old
+    ``chown_to_user`` helper is gone.
+
+    Only the effective ids change (``setgroups``/``setegid``/``seteuid``); the real
+    and saved uid stay 0, which is what lets ``seteuid(0)`` take root back. Two
+    consequences callers must respect:
+
+    - **No subprocess inside this block.** A child started with real uid 0 and
+      effective uid of the user is not the user: bash resets its effective uid to the
+      real one when they differ, so the child would run as root.
+    - **Single-threaded only.** glibc applies the id change to every thread. The
+      elevated process runs none; the only threads in fettle are in the web server,
+      which is never root.
+
+    A no-op when not root, when there is no invoking user, or when that user is root.
+    Nested use is a no-op too, because the inner call no longer sees euid 0.
+    """
+    import os
+    import pwd
+
+    if not user or os.geteuid() != 0:
+        yield
         return
     try:
-        shutil.chown(path, user=user, group=user)
-    except (LookupError, PermissionError, OSError):
-        pass
+        pw = pwd.getpwnam(user)
+    except KeyError:              # the user went away mid-session: nobody to drop to
+        yield
+        return
+    if pw.pw_uid == 0:
+        yield
+        return
+    saved_gid, saved_groups = os.getegid(), os.getgroups()
+    os.setgroups(os.getgrouplist(user, pw.pw_gid))
+    os.setegid(pw.pw_gid)
+    os.seteuid(pw.pw_uid)
+    try:
+        yield
+    finally:
+        # Order is the reverse of the drop: only euid 0 may change groups and gid.
+        os.seteuid(0)
+        os.setegid(saved_gid)
+        os.setgroups(saved_groups)
