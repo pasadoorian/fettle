@@ -13,12 +13,20 @@ preference, and each was measured on a real system (see PLAN.md Phase 14):
 4. **``stack_clash`` is never pass/fail.** It is a probe-detection heuristic:
    ``/usr/bin/passwd`` is built *with* ``-fstack-clash-protection`` yet reports
    "No Probes" simply because it needs none. ~83% false-positive rate.
+5. **Go programs are not held to canary or FORTIFY.** Go's compiler emits neither a
+   stack protector nor glibc's ``_chk`` calls, so those two criteria fail for every Go
+   program however it was built. Correction 2 only catches the *static* ones; a Go
+   program linked against libc is dynamic, passes checksec's parse, and fails both.
+   Measured 2026-12-02: ``shuffledns``, ``dnsx``, ``subfinder`` and ``gosec`` each carry
+   ``.go.buildinfo`` and no ``__stack_chk_fail``, and shuffledns scored High on them.
+   RELRO, NX and PIE still apply to Go, so only these two are skipped.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import struct
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +74,58 @@ def is_elf(path: str) -> bool:
             return fh.read(4) == ELF_MAGIC
     except OSError:
         return False
+
+
+# Section names the Go linker always writes. Either one is enough, and neither appears in
+# a C or Rust binary.
+_GO_SECTIONS = {b".go.buildinfo", b".note.go.buildid"}
+# Checks Go cannot satisfy by construction (see correction 5).
+_GO_NOT_ASSESSED = ("canary", "fortify_source")
+
+
+def is_go_binary(path: str) -> bool:
+    """Whether the ELF at ``path`` was written by the Go linker.
+
+    Reads the section-name table rather than grepping the file, so a string that merely
+    mentions ``.go.buildinfo`` (a Go toolchain's own docs, a C program that prints it)
+    is not mistaken for one. Anything unreadable or malformed answers False, which keeps
+    the deviation in the report: not being able to tell is not a reason to hide a finding.
+    """
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(64)
+            if hdr[:4] != ELF_MAGIC or len(hdr) < 52:
+                return False
+            is64 = hdr[4] == 2
+            end = "<" if hdr[5] == 1 else ">"
+            if is64:
+                (shoff,) = struct.unpack_from(end + "Q", hdr, 0x28)
+                shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", hdr, 0x3A)
+                fmt, want = end + "IIQQQQ", 40
+            else:
+                (shoff,) = struct.unpack_from(end + "I", hdr, 0x20)
+                shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", hdr, 0x2E)
+                fmt, want = end + "IIIIII", 24
+            if not shoff or not shnum or shstrndx >= shnum or shentsize < want:
+                return False
+            fh.seek(shoff)
+            table = fh.read(shentsize * shnum)
+            if len(table) < shentsize * shnum:
+                return False
+
+            def section(i: int) -> tuple[int, int, int]:
+                name, _typ, _fl, _addr, off, size = struct.unpack_from(fmt, table, i * shentsize)
+                return name, off, size
+            _, stroff, strsize = section(shstrndx)
+            fh.seek(stroff)
+            names = fh.read(min(strsize, 1 << 20))
+            for i in range(shnum):
+                n = section(i)[0]
+                if n < len(names) and names[n:names.index(b"\0", n)] in _GO_SECTIONS:
+                    return True
+    except (OSError, ValueError, struct.error):
+        return False
+    return False
 
 
 def default_targets(root: Path = Path("/")) -> list[str]:
@@ -258,7 +318,9 @@ def is_static(checks: dict) -> bool:
 def evaluate(results, baseline: Baseline) -> tuple[list[Deviation], dict]:
     """Compare checksec results to the baseline. Returns (deviations, stats)."""
     devs: list[Deviation] = []
-    stats = {"total": 0, "analyzed": 0, "unreadable": 0, "static": 0}
+    stats = {"total": 0, "analyzed": 0, "unreadable": 0, "static": 0, "go": 0}
+    go: dict[str, bool] = {}               # path -> is Go, asked once and only when needed
+    go_paths: set[str] = set()
     for entry in results or []:
         if not isinstance(entry, dict):
             continue
@@ -283,7 +345,16 @@ def evaluate(results, baseline: Baseline) -> tuple[list[Deviation], dict]:
             # correction 3: "No" with nothing fortifyable is not a finding
             if key == "fortify_source" and _int(checks, "fortifyable") == 0:
                 continue
+            # correction 5: opened only for a deviation that could be Go's, so the ELF
+            # section table is read for a handful of files, not for every binary scanned
+            if key in _GO_NOT_ASSESSED:
+                if path not in go:
+                    go[path] = is_go_binary(path)
+                if go[path]:
+                    go_paths.add(path)
+                    continue
             devs.append(Deviation(path=path, check=key, got=got, want=want))
+    stats["go"] = len(go_paths)
     return devs, stats
 
 

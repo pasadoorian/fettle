@@ -212,7 +212,7 @@ class ArchBackend(PackageBackend):
                     noise.append(line)          # no quoted file: not a verdict
                 elif "read error" in line:
                     unreadable.append(line)
-                elif is_regenerated(path):
+                elif is_regenerated(path, family="arch"):
                     expected.append(line)
                 else:
                     altered.append(line)
@@ -233,7 +233,8 @@ class ArchBackend(PackageBackend):
             if expected:
                 scan.status("Expected differences",
                             f"{len(expected)} file(s) regenerated after install "
-                            "(depmod output, plugin caches, mirror lists)", "info")
+                            "(depmod output, plugin caches, mirror lists, files a package hook "
+                            "patches)", "info")
                 if scan.verbose:
                     scan.result(sample_lines(expected))
             if unreadable:

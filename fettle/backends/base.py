@@ -55,14 +55,39 @@ _REGENERATED = (
 )
 
 
-def is_regenerated(path: str) -> bool:
+# Arch-family only. Rewritten in place by a pacman hook or install scriptlet right after
+# the package lands, so the file can never match the package's own checksum. Kept apart
+# from the list above because the hooks are Arch/Manjaro's: on Debian or RHEL the same
+# paths (grub's 30_os-prober, NetworkManager's conf.d file) are not patched by anything,
+# so a difference there would be a real finding. All four were measured on a Manjaro host
+# (2026-12-02 pkg-integrity report, the hook files under /usr/share/libalpm/hooks, and
+# /var/log/pacman.log), and were 4 of that report's 5 differences.
+_REGENERATED_ARCH = (
+    # grub's file, sed-patched by os-prober's grub-initrd-generation-fix.hook whenever
+    # grub or os-prober is upgraded
+    "/etc/grub.d/30_os-prober",
+    # manjaro-system's networkmanager-connectivity.hook rewrites `uri=` to ping.manjaro.org
+    "/usr/lib/NetworkManager/conf.d/20-connectivity.conf",
+    # pacman-contrib's install scriptlet deletes it and links it to pacman-mirrors.8.gz
+    # (pacman.log: "removed '.../rankmirrors.8.gz'" straight after "upgraded pacman-contrib")
+    "/usr/share/man/man8/rankmirrors.8.gz",
+    # vscodium-marketplace.hook runs patch.py over product.json after any vscodium
+    # package. Only /opt/vscodium-bin was measured; the hook's target list names seven
+    # sibling packages that share it, so the glob covers the /opt layout of those.
+    "/opt/vscodium*/resources/app/product.json",
+)
+
+
+def is_regenerated(path: str, *, family: str = "") -> bool:
     """Whether *path* is rewritten after install by a tool rather than by a person.
 
     Not "safe to ignore" — a real attacker could hide in one of these. It means the
     difference carries no information, because it is present on every machine.
+    ``family="arch"`` adds the files Arch/Manjaro hooks patch (see _REGENERATED_ARCH).
     """
     import fnmatch
-    return any(fnmatch.fnmatch(path, pat) for pat in _REGENERATED)
+    pats = _REGENERATED + (_REGENERATED_ARCH if family == "arch" else ())
+    return any(fnmatch.fnmatch(path, pat) for pat in pats)
 
 
 def sample_lines(lines: list[str], limit: int = 50) -> str:

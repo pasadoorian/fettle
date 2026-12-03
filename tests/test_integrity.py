@@ -126,7 +126,42 @@ def test_regenerated_files_are_not_findings():
     assert is_regenerated("/usr/lib/vlc/plugins/plugins.dat")
     assert is_regenerated("/var/lib/pacman-mirrors/mirrors.json")
     assert not is_regenerated("/usr/bin/sshd")
-    assert not is_regenerated("/opt/vscodium-bin/resources/app/product.json")
+    assert not is_regenerated("/opt/someapp/resources/app/product.json")
+
+
+_HOOK_PATCHED = ("/etc/grub.d/30_os-prober",
+                 "/usr/lib/NetworkManager/conf.d/20-connectivity.conf",
+                 "/usr/share/man/man8/rankmirrors.8.gz",
+                 "/opt/vscodium-bin/resources/app/product.json")
+
+
+def test_files_an_arch_hook_patches_are_expected_on_arch_only():
+    """4 of 5 differences on a Manjaro host after the 2026-12-01 upgrade were files a
+    pacman hook or scriptlet rewrites after install. They are Arch's hooks, so on Debian
+    or RHEL the same paths differing is still a finding."""
+    from fettle.backends.base import is_regenerated
+    for path in _HOOK_PATCHED:
+        assert is_regenerated(path, family="arch"), path
+        assert not is_regenerated(path), path
+    assert not is_regenerated("/etc/grub.d/10_linux", family="arch")
+    assert not is_regenerated("/usr/lib/python3.14/site-packages/chipsec/library/module_ids.json",
+                              family="arch")
+
+
+def test_arch_integrity_lists_hook_patched_files_as_expected_not_unexplained(capsys):
+    lines = "".join(f"pkg: '{p}' sha256sum mismatch\n" for p in _HOOK_PATCHED)
+    lines += "chipsec-git: '/usr/lib/python3.14/site-packages/chipsec/library/module_ids.json' sha256sum mismatch\n"
+    out = _emit(ArchBackend(), {"paccheck", "pacman"},
+                {("paccheck", "--sha256sum", "--quiet"): lines}, capsys)
+    assert "Package Integrity: 1 file(s) differ" in out
+    assert "Expected differences: 4 file(s) regenerated" in out
+    assert "module_ids.json" in out
+
+
+def test_debian_does_not_inherit_the_arch_hook_list(capsys):
+    resp = {("debsums",): "/etc/grub.d/30_os-prober FAILED\n"}
+    out = _emit(DebianBackend(), {"debsums"}, resp, capsys)
+    assert "Package Integrity: 1 file(s) differ" in out
 
 
 def test_arch_splits_regenerated_from_unexplained(capsys):

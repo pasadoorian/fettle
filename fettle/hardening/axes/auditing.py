@@ -159,14 +159,60 @@ def _unit_state(command, name: str) -> tuple[str, str]:
     return out[0], out[1]
 
 
-def _missing(watching: set[str]) -> list[str]:
-    """Which of :data:`WATCH_PATHS` nothing is recording, ignoring absent directories."""
+def _missing(watching: set[str], root: Path | None = None) -> list[str]:
+    """The paths worth recommending a watch on: unwatched, present, and not under /run.
+
+    "Ignoring absent directories" used to be the docstring and not the code. Measured
+    2026-12-02 on a Manjaro host: it told the reader to add a rule for
+    ``/etc/update-motd.d``, a Debian directory that does not exist there, and the rule
+    would have made ``audit-rules.service`` fail the same way the host's own
+    ``/run/motd.d`` rule already does (``Error sending add rule data request (No such
+    file or directory)``, on a directory created ten minutes after the service ran).
+
+    So a candidate counts only if it exists under ``root``, and a path under ``/run`` is
+    never recommended: it is a tmpfs filled in during boot, and a watch on it can be
+    refused when the rules are loaded. The first candidate that qualifies is the one
+    named, rather than always the primary spelling.
+    """
     missing = []
     for primary, alternatives in WATCH_PATHS:
-        if any(p.rstrip("/") in watching for p in (primary, *alternatives)):
+        candidates = (primary, *alternatives)
+        if any(p.rstrip("/") in watching for p in candidates):
             continue
-        missing.append(primary)
+        if root is None:
+            missing.append(primary)
+            continue
+        usable = [p for p in candidates
+                  if not p.startswith("/run/") and (root / p.lstrip("/")).exists()]
+        if usable:
+            missing.append(usable[0])
     return missing
+
+
+def _rules_load_failure(command) -> list[str] | None:
+    """The journal's error lines when ``audit-rules.service`` failed, ``[]`` when it failed
+    and they could not be read, ``None`` when it did not fail (or systemd cannot say).
+
+    The service is what loads ``/etc/audit/rules.d`` into the kernel, and ``auditctl``
+    stops at the first rule it cannot add. Measured on the same host: the journal read
+    ``There was an error in line 8 of /etc/audit/audit.rules``, auditd was running, and
+    ``auditctl -l`` listed 3 paths while 7 watch directives were written. Everything the
+    axis said about missing watches was a consequence of that one failure.
+    """
+    if not command.which("systemctl"):
+        return None
+    proc = command.run(["systemctl", "is-failed", "audit-rules.service"], capture=True,
+                       timeout=10)
+    if proc.stdout.strip() != "failed":
+        return None
+    if not command.which("journalctl"):
+        return []
+    j = command.run(["journalctl", "-b", "-u", "audit-rules.service", "--no-pager",
+                     "-o", "cat"], capture=True, timeout=15)
+    if j.returncode != 0:
+        return []
+    return list(dict.fromkeys(ln.strip() for ln in j.stdout.splitlines()
+                              if "error" in ln.lower()))
 
 
 def run(backend, ctx) -> AxisResult:
@@ -278,9 +324,32 @@ def run(backend, ctx) -> AxisResult:
         return res
 
     watching = watched_paths(proc.stdout)
-    missing = _missing(watching)
+    missing = _missing(watching, root)
     res.notes.append(f"auditd is running and watching {len(watching)} path(s)")
     res.detail_rows.extend(sorted(watching))
+
+    # A failed rule load is the reason, so it is reported as the finding and the list of
+    # unwatched paths becomes its consequence. Adding more rules to a file the service
+    # already cannot finish loading would not be recorded either.
+    failure = _rules_load_failure(command)
+    if failure is not None:
+        wrote = (f"{configured} watch directive(s) are written in /etc/audit/rules.d and "
+                 f"auditd is watching {len(watching)} path(s). " if configured > 0 else "")
+        res.findings.append(Finding(
+            check="auditd-rules-failed-to-load", subject="audit-rules.service",
+            severity=MEDIUM,
+            summary="audit-rules.service failed, so the written rules did not all load",
+            detail=(f"audit-rules.service is in the failed state, so the rules after the "
+                    f"one it could not add are not in the kernel. {wrote}"
+                    + (f"The journal says: {'; '.join(failure[:3])}. " if failure else "")
+                    + (f"Not recorded as a result: {', '.join(missing)}. "
+                       if missing else "")
+                    + "`auditctl` stops at the first rule it cannot add, and a rule that "
+                      "names a directory which does not exist yet when the service runs "
+                      "(anything under /run is created later in boot) is refused."),
+            fix=("auditctl -R /etc/audit/audit.rules  (prints the failing rule; fix or "
+                 "remove it in /etc/audit/rules.d, then augenrules --load)")))
+        return res
 
     # Fires on a stock AlmaLinux 9, deliberately and at Low, on the same reasoning the
     # AppArmor axis fires on a stock Debian: the host really is in this state, and there

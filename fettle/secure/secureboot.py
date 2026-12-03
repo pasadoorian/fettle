@@ -72,6 +72,7 @@ def _report_cert_row(scan, label: str, present: bool, days: int | None) -> None:
 def check(scan, *, now: datetime | None = None) -> None:
     now = now or datetime.now()
 
+    sb_disabled = False
     scan.sub("Secure Boot State (mokutil)")
     if scan.which("mokutil"):
         state, rc = scan.run_text_rc(["mokutil", "--sb-state"])
@@ -79,6 +80,7 @@ def check(scan, *, now: datetime | None = None) -> None:
         if "enabled" in low:
             scan.status("Secure Boot", "Enabled", "ok")
         elif "disabled" in low:
+            sb_disabled = True
             scan.status("Secure Boot", "Disabled", "warn")
         elif "support secure boot" in low and "n't" in low or \
                 "does not support secure boot" in low:
@@ -111,10 +113,10 @@ def check(scan, *, now: datetime | None = None) -> None:
     else:
         scan.status("bootctl", "Not installed (systemd-boot)", "info")
 
-    _cert_expiry(scan, now)
+    _cert_expiry(scan, now, sb_disabled=sb_disabled)
 
 
-def _cert_expiry(scan, now: datetime) -> None:
+def _cert_expiry(scan, now: datetime, *, sb_disabled: bool = False) -> None:
     scan.sub("Certificate Expiration (2026)")
     if not scan.which("efi-readvar") and not scan.which("mokutil"):
         scan.status("Skipped",
@@ -146,6 +148,20 @@ def _cert_expiry(scan, now: datetime) -> None:
     oprom23 = "Microsoft Option ROM UEFI CA 2023" in db_data
     win11 = "Microsoft Windows Production PCA 2011" in db_data
     win23 = "Windows UEFI CA 2023" in db_data
+
+    if sb_disabled and not (kek11 or kek23 or uefi11 or uefi23 or oprom23 or win11 or win23):
+        # Seven rows saying "Not present" -- four of them warnings -- on a machine with
+        # Secure Boot off and no Microsoft certificate in either store. The 2026 expiry
+        # concerns certificates a firmware trusts while it enforces Secure Boot; with
+        # nothing enrolled and enforcement off there is nothing to expire and nothing to
+        # migrate, and the one fact worth a warning (Secure Boot is disabled) is already
+        # on the line above. Measured on a Ryzen workstation: 4 of the 7 warnings in its
+        # sys-audit report were this.
+        scan.status("Certificate Expiration (2026)",
+                    "not applicable — Secure Boot is disabled and no Microsoft Secure "
+                    "Boot certificate is present in the KEK or db, so there is nothing "
+                    "to expire or migrate", "info")
+        return
 
     _report_cert_row(scan, "KEK CA 2011 (KEK)", kek11, kek_days)
     _report_cert_row(scan, "KEK CA 2023 (KEK)", kek23, None)
