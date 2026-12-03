@@ -109,6 +109,27 @@ and not independently reproduced.
 | REV-12 | Open, Low: the invoking-user home lookup is still hand-written in five places beside `util.invoking_user_home`; release workflow actions are pinned by tag and containers by floating tag. | Consolidate in one change; pin actions by SHA and images by digest in another. |
 | REV-13 | Open, test isolation: `test_frozen.py` drives `runlog._run_pty`, which sets `FETTLE_RUNLOG` in `os.environ` for the rest of the session. | Patch the environment in that test. |
 
+## Review of the 1.23.0 host-review changes (2026-12-03)
+
+Fixed before release; each has a regression test.
+
+| ID | Outcome | Regression evidence |
+| --- | --- | --- |
+| REV-14 | Open tracker groups naming an older version are a warning and stay in the pre-update note and the dashboard count; a pkgrel-only rebuild no longer yields a green "nothing known-vulnerable". | `test_advisories.py` |
+| REV-15 | Hook-patched pkg-integrity paths are expected only when the hook or scriptlet is installed under the scanned root; the vscodium pattern cannot cross a directory. | `test_integrity.py` |
+| REV-16 | A Python user-site is kept in the scan when an interpreter exists in a system bin directory, `~/.local/bin`, conda, mise, rye, pdm or `/opt`; unscanned ones are on the not-checked list. | `test_advisory_coverage.py` |
+| REV-17 | Services: failed `systemctl show` batches are retried per unit and the rest are blind; device nodes are not tamperable files; group write and creatable missing files count. Filesystem: PATH directories and group write are checked. | `test_hardening_new_checks.py` |
+| REV-18 | Storage: inactive arrays are findings and an unanswered `is-active` is blind. Containers: a stopped docker daemon and podman are blind, not n/a. | `test_hardening_new_checks.py` |
+| REV-19 | The Go section-table read is bounded by the file size; Secure Boot collapses only when no store names Microsoft. | `test_hardening.py`, `test_secureboot.py` |
+
+Left open:
+
+| ID | Status and reason | Recommended next step |
+| --- | --- | --- |
+| REV-20 | Open, Low: Go detection trusts one section name, so a C program linked with a Go c-archive, and cgo's C half, are not held to canary or FORTIFY. | Measure which sections stripped and `-buildid=` Go builds keep, then require more evidence or assess the C objects separately. |
+| REV-21 | Open, Low: the chipsec module hint globs four module directories and misses akmods' `extra/<module>/` and in-tree builds; an unreadable osrelease still names a kernel. | Glob recursively under `/lib/modules/*/` and say "unknown kernel" when osrelease is unreadable. |
+| REV-22 | Open, Low: the auditing axis treats a `systemctl is-failed` that cannot answer as "not failed". It never renders clean on its own, but the reason is lost. | Record a blind note when systemctl gives no state. |
+
 Do not bulk-close these entries because unit tests pass. Prioritize ADV-01, REM-01
 and AUTO-01/02 for a subsequent correctness pass; retain broader registry, output and
 history redesigns as explicit projects with their own acceptance criteria.

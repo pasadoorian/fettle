@@ -9,54 +9,69 @@
 
 All notable changes to fettle are recorded here. Newest first.
 
-## [Unreleased] reports that misread one host, and six checks fettle did not have
+## [1.23.0] reports that misread one host, and six checks fettle did not have
 
 A hand review of one Manjaro workstation's `fettle --everything` output (2026-12-02) found
 findings that were fettle's own mistakes, and problems on the host that fettle had no check
-for. Each number below is from that host and that run.
+for. Each number below is from that host and that run. A code review of the first version
+of these changes then found places where they hid real findings or read a failed query as
+clean; those are corrected here and listed in the [issue index](docs/issues.md) as REV-14
+to REV-19.
 
 Findings that were wrong or misleading
 
 - `advisory-check` listed 32 Arch tracker groups as "vulnerable, no fix released". Every
   one of them named an affected version older than the installed one (`pam` 1.7.3 against
-  1.7.0, `grub` 2:2.16-4 against 2:2.06-5). They now sit in their own section, with the
+  1.7.0, `grub` 2:2.16-4 against 2:2.06-5). They now have their own section, with the
   tracker's version beside the installed one, and are not counted as pending or as a
-  Critical with a fix available. They are listed rather than dropped because the tracker
-  not recording a fix says nothing either way about the installed version. When `vercmp`
-  cannot compare, the row stays pending.
+  Critical with a fix available. They are still a warning, never a clean result: the group
+  is open with no fix recorded, arch-audit counts it against every installed version, and
+  a rebuild that only bumps the package release lands here with the vulnerable code
+  unchanged. The pre-update security note and the dashboard count them separately. When
+  `vercmp` cannot compare, the row stays pending.
 - Python user-site directories for an interpreter that is no longer installed
   (`~/.local/lib/python3.10`, `python3.11`) produced 71 findings, 3 of them Critical,
-  against packages nothing can import. They are reported as one line each and not scanned.
+  against packages nothing can import. They are reported as one line each, listed under
+  "Not checked", and not scanned. An interpreter in a system bin directory, `~/.local/bin`,
+  conda, mise, rye, pdm, uv, pyenv, asdf or `/opt` keeps its directory scanned, including
+  under sudo, where `which` sees only root's PATH.
 - `sys-audit` on an AMD board reported the Intel ME check as a warning. It now says the
-  check does not apply. With Secure Boot off and no Microsoft certificate in the KEK or
-  db, the seven certificate rows (four of them warnings) became one line. An empty card
-  reader (0 bytes) is skipped by name instead of reported as "could NOT be queried".
-  `tpm-vuln-checker-bin` is found, and chipsec exit 32 now says its driver could not be
-  opened and which installed kernels carry the module.
-- `pkg-integrity` lists four files that an Arch hook or install scriptlet rewrites after
-  install as expected differences (`/etc/grub.d/30_os-prober`, NetworkManager's
-  connectivity file, `rankmirrors.8.gz`, vscodium's `product.json`). Debian and RHEL do
-  not inherit the list.
+  check does not apply. With Secure Boot off and no certificate naming Microsoft in the KEK
+  or db, the seven certificate rows (four of them warnings) became one line; the 2023 KEK
+  is also recognised under its "KEK 2K CA 2023" name. An empty card reader (0 bytes) is
+  skipped by name instead of reported as "could NOT be queried". `tpm-vuln-checker-bin` is
+  found, and chipsec exit 32 now says its driver could not be opened and which installed
+  kernels carry the module.
+- `pkg-integrity` lists four files as expected differences when the hook or install
+  scriptlet that rewrites them is installed: `/etc/grub.d/30_os-prober`, NetworkManager's
+  connectivity file, `rankmirrors.8.gz` and vscodium's `product.json`. The hooks are
+  Manjaro's and an AUR package's, so on vanilla Arch, Debian and RHEL a difference in
+  those files is still reported, including the os-prober script that `grub-mkconfig` runs
+  as root.
 - The `auditing` axis told the reader to watch `/etc/update-motd.d`, a directory that does
   not exist there. It now recommends a watch only for a directory that exists and is not
   under `/run`, and a failed `audit-rules.service` is reported as the reason watches are
   missing.
 - The binary axis no longer holds Go programs to stack canary and `_FORTIFY_SOURCE`, which
-  Go cannot emit. `shuffledns`, `dnsx`, `subfinder` and `gosec` each failed both.
+  Go cannot emit. Four Go security tools on that host each failed both.
 
 New checks
 
-- `filesystem`: a program in root's PATH that a non-root user owns or anyone can write
-  (`/usr/bin/ENDS` was owned by the login user), and a credential stored as a literal value
-  in fettle's own config file, reported by setting name and never by value.
+- `filesystem`: a program in root's PATH, or a directory on it, that a non-root user owns
+  or can write, including through a group other than root's (one program in `/usr/bin`
+  was owned by the login user); and a credential stored as a literal value in fettle's own
+  config file, reported by setting name and never by value.
 - `services`: a unit that runs as root with a file on its command line that a non-root user
-  can change (`wireguard-pdx-lab.service` ran `wg-quick up` on a config in a home
-  directory, and `wg-quick` runs the `PreUp` and `PostUp` lines of it as root).
-- `containers`, a new axis: a running container published on `0.0.0.0` (`cvetool-web` on
-  5001), and a writable layer over 10 GB (a stopped container held 453 GB).
-- `storage`, a new axis: a degraded md array, `mdmonitor.service` not running, and an
-  `mdadm.conf` with no `MAILADDR` or `PROGRAM` line. On that host the monitor had failed,
-  nothing could have been sent, and the array was still healthy.
+  can change or create (a WireGuard unit ran `wg-quick up` on a config in a home directory,
+  and `wg-quick` runs that file's `PreUp` and `PostUp` lines as root). Device nodes such as
+  `/dev/null` are not counted, and units `systemctl show` could not answer for are listed
+  as not checked.
+- `containers`, a new axis: a running container published on `0.0.0.0` (a local web app on
+  port 5001), and a writable layer over 10 GB (a stopped container held 453 GB). A docker
+  daemon that is down, and podman, are reported as not checked.
+- `storage`, a new axis: a degraded or inactive md array, `mdmonitor.service` not running,
+  and an `mdadm.conf` with no `MAILADDR` or `PROGRAM` line. On that host the monitor had
+  failed, nothing could have been sent, and the array was still healthy.
 
 `hardening-audit` now has twelve axes. Not changed in this entry is the "no cached build
 tree" coverage gap in `pkg-audit` (85 gaps on that host). Closing it means fetching

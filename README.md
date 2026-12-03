@@ -171,7 +171,7 @@ Arch and Debian do offer removal, because pacman and apt do not.
 ³ Not in the default set — it needs root, and a compromise finding is not something
 to meet in a routine maintenance run. It **is** swept by `--everything`, where it runs
 last: an update removes a vulnerable package and does not remove an implant.
-² The binary axis needs `checksec`; its absence does not prevent the other nine axes
+² The binary axis needs `checksec`; its absence does not prevent the other eleven axes
 from running. Availability varies by distro and enabled repositories. Both checksec
 generations are handled: 3.x (Arch) and 2.x (Fedora, Debian, Ubuntu), which share no
 command line.
