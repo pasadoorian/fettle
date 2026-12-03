@@ -45,8 +45,9 @@
 # ~/.fettle/reports/<host>/hardening-audit-<timestamp>.txt with a JSON sibling. The always-on accuracy corrections (non-ELF/static-binary
 # skips, etc.) are NOT tunable — only the pruning and scoring below are.
 #[hardening]
-# Ten axes: binary, filesystem, services, kernel, ssh, firewall, certs, apparmor,
-# selinux, auditing. All enabled by default; auditing remains experimental.
+# Twelve axes: binary, filesystem, services, kernel, ssh, firewall, certs, apparmor,
+# selinux, auditing, containers, storage. All enabled by default; auditing remains
+# experimental.
 #disable_axes = []
 #filesystem_paths = []        # extra directories, added to built-in paths
 #certificate_paths = []       # extra cert directories; CA trust stores are refused

@@ -30,9 +30,13 @@ exists but has never run is not exposure.
 from __future__ import annotations
 
 import json
+import os
+import re
+import stat as statmod
+from pathlib import Path
 
 from ... import command
-from . import LOW, MEDIUM, AxisResult, Finding
+from . import HIGH, LOW, MEDIUM, AxisResult, Finding
 
 # `systemd-analyze security` predicate thresholds, from systemd's own table. Used to
 # decide what counts as "high exposure", never to decide that something is wrong.
@@ -161,6 +165,110 @@ def missing_directives(unit: str, limit: int = _NAME_DIRECTIVES) -> list[str]:
     return names
 
 
+# uid that is allowed to own what root runs. A name so a test can stand in for it.
+_ROOT_UID = 0
+_EXEC_KEYS = ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost",
+              "ExecReload", "ExecCondition")
+
+
+def _parse_exec(text: str) -> dict[str, tuple[str, list[list[str]]]]:
+    """unit -> (user, [argv, …]) from ``systemctl show -p Id -p User -p Exec*``.
+
+    The ``argv[]=`` field is the command line as systemd will run it, with specifiers
+    expanded, which is what matters: the unit file text names ``%h`` and ``$HOME`` where
+    this names the path.
+    """
+    out: dict[str, tuple[str, list[list[str]]]] = {}
+    unit, user, argvs = "", "", []
+    for line in text.splitlines() + [""]:
+        if line.startswith("Id="):
+            unit = line[3:].strip()
+        elif line.startswith("User="):
+            user = line[5:].strip()
+        elif any(line.startswith(k + "=") for k in _EXEC_KEYS):
+            for m in re.finditer(r"argv\[\]=(.*?) ; ", line):
+                argvs.append(m.group(1).split())
+        elif not line.strip() and unit:
+            out[unit] = (user, argvs)
+            unit, user, argvs = "", "", []
+    return out
+
+
+def _tamperable(root: Path, path: str) -> str:
+    """Why a non-root user can change ``path`` or something above it, or "".
+
+    Walks from the file up to ``/``, because a root-owned file inside a directory a user
+    owns can still be swapped by that user. A sticky world-writable directory is not
+    counted: the sticky bit stops other users replacing root's files in it.
+    """
+    p = Path(path)
+    for part in (p, *p.parents):
+        try:
+            st = os.stat(root / str(part).lstrip("/")) if str(part) != "/" else os.stat(root)
+        except OSError:
+            return ""                      # absent: nothing there to tamper with
+        what = "it is" if part == p else f"its parent {part} is"
+        if st.st_uid != _ROOT_UID:
+            return f"{what} owned by {_user_name(st.st_uid)}"
+        sticky_dir = statmod.S_ISDIR(st.st_mode) and st.st_mode & statmod.S_ISVTX
+        if st.st_mode & statmod.S_IWOTH and not sticky_dir:
+            return f"{what} writable by every user"
+    return ""
+
+
+def _user_name(uid: int) -> str:
+    try:
+        import pwd
+        return f"{pwd.getpwuid(uid).pw_name} (uid {uid})"
+    except (ImportError, KeyError):
+        return f"uid {uid}"
+
+
+def exec_findings(root: Path, text: str) -> list[Finding]:
+    """Root-run units whose command line names a file a non-root user can modify.
+
+    Measured 2026-12-02: ``wireguard-pdx-lab.service`` ran
+    ``/usr/bin/wg-quick up /home/paulda/vpn/PDX-LAB.conf`` as root. ``wg-quick`` runs the
+    ``PreUp`` and ``PostUp`` lines of that file through a shell, so the login user could
+    edit one line and have it run as root at the next start. The program itself was
+    root-owned and unremarkable, which is why the unpackaged-service check did not see it.
+
+    A path in the arguments is not proof that the program executes it. It is the case where
+    asking costs nothing and being wrong costs root, so it is reported at Medium, and at
+    High only when the unit file's own program (``argv[0]``) is the writable thing.
+    """
+    found: list[Finding] = []
+    for unit, (user, argvs) in sorted(_parse_exec(text).items()):
+        if user not in ("", "root", "0"):
+            continue                       # not run as root
+        hit = None
+        for argv in argvs:
+            for i, tok in enumerate(argv):
+                if not tok.startswith("/"):
+                    continue
+                why = _tamperable(root, tok)
+                if why:
+                    hit = (tok, why, i == 0)
+                    break
+            if hit:
+                break
+        if not hit:
+            continue
+        tok, why, is_program = hit
+        found.append(Finding(
+            check="root-unit-user-writable", subject=unit,
+            severity=HIGH if is_program else MEDIUM,
+            summary=("root service runs a file a user can edit" if is_program
+                     else "root service uses a file a user can edit"),
+            detail=(f"runs as root and {'executes' if is_program else 'is given'} {tok}, "
+                    f"and {why} — whoever can change it can change what root runs, if "
+                    f"the program reads commands or scripts from it"),
+            fix=(f"move it to a root-owned directory (for example /etc) and point the "
+                 f"unit at that copy: systemctl cat {unit}")))
+    return found
+
+
+
 def _num(value) -> float:
     try:
         return float(value)
@@ -217,6 +325,13 @@ def run(backend, ctx) -> AxisResult:
 
     paths = _fragment_paths([u for u, _, _ in selected])
     owners = backend.map_files_to_packages(set(paths.values())) if paths else {}
+
+    # Root-run units that depend on a file a user can write. Only units that are running or
+    # enabled, same as the exposure scoring, and one `systemctl show` for all of them.
+    if active:
+        _, shown = _run(["systemctl", "show", "-p", "Id", "-p", "User",
+                         *[f"-p{k}" for k in _EXEC_KEYS], *sorted(active)])
+        res.findings += exec_findings(Path(getattr(ctx, "root", "/") or "/"), shown)
 
     selected.sort(key=lambda s: (-s[1], s[0]))
     for unit, exposure, predicate in selected:

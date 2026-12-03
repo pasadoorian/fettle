@@ -245,6 +245,8 @@ def test_a_blanked_attribution_does_not_turn_every_service_into_a_finding():
         if argv[:2] == ["systemctl", "list-unit-files"]:
             return command.Proc(0, "", "")
         if argv[:2] == ["systemctl", "show"]:
+            if "FragmentPath" not in argv:    # the exec-path query, not the owner lookup
+                return command.Proc(0, "", "")
             units = [a for a in argv[2:] if a.endswith(".service")]
             calls.append(tuple(units))
             if len(units) > 1:            # the batch: aborted, as systemd really does

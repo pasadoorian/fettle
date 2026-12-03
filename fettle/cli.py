@@ -248,7 +248,7 @@ ACTION_HELP = {
                   "-> ~/.fettle/reports/"),
     "pkg_audit": "WHERE your software came from, every ecosystem (AUR/APT/Flatpak/Snap/containers/editor+shell extensions) -> ~/.fettle/reports/",
     "container_update": "pull container images (docker+podman; asks per image;\n                        skips local builds; see [containers] config)",
-    "hardening_audit": "is this system hardened? ten axes -- build flags (checksec), filesystem, services, kernel, sshd, firewall, certs, AppArmor, SELinux, auditing -> ~/.fettle/reports/",
+    "hardening_audit": "is this system hardened? twelve axes -- build flags (checksec), filesystem, services, kernel, sshd, firewall, certs, AppArmor, SELinux, auditing, containers, storage -> ~/.fettle/reports/",
     "advisory_check": "which installed packages have known CVEs — both those with a "
                       "fix you have not applied and (the distinctive part) those with "
                       "no fix released yet -> ~/.fettle/reports/",

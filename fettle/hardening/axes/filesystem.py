@@ -20,6 +20,7 @@ the user can extend via ``[hardening] filesystem_paths``.
 from __future__ import annotations
 
 import os
+import re
 import stat as statmod
 from pathlib import Path
 
@@ -46,6 +47,21 @@ WANT = {
     "/boot": ("nosuid", "nodev"),
     "/var": ("nodev",),
 }
+
+# uid that owns system files. A name, so a test can stand in for "root" with the uid the
+# suite runs as: nothing under a tmp_path is owned by uid 0.
+_ROOT_UID = 0
+
+# The directories root finds programs in. /usr/local is here because it is on root's PATH
+# on every distribution and is where people drop their own binaries.
+EXEC_DIRS = ("/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin", "/usr/local/sbin")
+_MAX_EXEC_FINDINGS = 10
+
+# Settings in fettle's own config file that hold a credential, matched by name. Only the
+# name is ever reported: the first version of this check was written the same day a
+# session printed that file whole and put a live key in its output.
+_SECRET_KEY = re.compile(r"(api_?key|token|password|passwd|secret)", re.I)
+_ASSIGN = re.compile(r"""^\s*([A-Za-z0-9_.-]+)\s*=\s*(["'])(.+?)\2\s*(#.*)?$""")
 
 # What each missing option actually costs, and how much. `nodev` is the mildest by a
 # distance — it defends against a device node planted on a filesystem you already
@@ -111,6 +127,104 @@ def extra_paths(cfg) -> list[str]:
     return [str(p) for p in raw if str(p).strip()]
 
 
+def _owner(uid: int) -> str:
+    try:
+        import pwd
+        return f"{pwd.getpwuid(uid).pw_name} (uid {uid})"
+    except (ImportError, KeyError):
+        return f"uid {uid}"
+
+
+def exec_owner_findings(root: Path) -> tuple[list[Finding], int, list[str]]:
+    """``(findings, files examined, extra rows)`` for programs in root's PATH that a
+    non-root user owns or anyone can write.
+
+    Whoever owns an executable can replace it, so when root or a sudo rule runs it the
+    owner has run code as root. Measured 2026-12-02: ``/usr/bin/ENDS`` was owned by the
+    login user on a host where every other file in ``/usr/bin`` was root's. Only regular
+    files with an execute bit are looked at, and symlinks are not followed: the target of
+    one in these directories is examined where it lives, if it lives in one of them.
+    """
+    found: list[Finding] = []
+    extra: list[str] = []
+    seen: set[int] = set()
+    examined = 0
+    for d in EXEC_DIRS:
+        base = root / d.lstrip("/")
+        try:
+            real = base.resolve()
+            if not real.is_dir() or real.stat().st_ino in seen:
+                continue                 # merged-usr: /bin -> usr/bin is one directory
+            seen.add(real.stat().st_ino)
+            entries = list(os.scandir(real))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if not statmod.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
+                continue
+            examined += 1
+            reasons = []
+            if st.st_uid != _ROOT_UID:
+                reasons.append(f"owned by {_owner(st.st_uid)}")
+            if st.st_mode & statmod.S_IWOTH:
+                reasons.append(f"writable by every user ({statmod.S_IMODE(st.st_mode):04o})")
+            if not reasons:
+                continue
+            shown = f"{d}/{entry.name}"
+            line = f"{shown} is {' and '.join(reasons)}"
+            if len(found) >= _MAX_EXEC_FINDINGS:
+                extra.append(line)
+                continue
+            found.append(Finding(
+                check="exec-not-root-owned", subject=shown, severity=HIGH,
+                summary=f"program {' and '.join(reasons)}",
+                detail=(f"{line} — whoever can write it can replace a program that root "
+                        f"or a sudo rule runs, which is a way to run their code as root"),
+                fix=f"chown root:root {shown} && chmod go-w {shown}   (after checking what "
+                    f"it is: pacman -Qo / dpkg -S / rpm -qf {shown})"))
+    return found, examined, extra
+
+
+def config_secret_findings(home: Path | None) -> tuple[list[Finding], int]:
+    """Credentials written as literal values in fettle's own config, by setting name only.
+
+    Not the file's permissions, which ``config.load`` already enforces for write access
+    and which are not the point here: a mode-0600 file is still a plaintext copy that
+    backups, a dotfiles repository or a screen share carry along. The environment variable
+    the docs prefer (``ANTHROPIC_API_KEY``) does not have that problem.
+    """
+    if home is None:
+        return [], 0
+    path = Path(home) / ".config/fettle/config.toml"
+    try:
+        text = path.read_text(errors="replace")
+        mode = statmod.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return [], 0
+    found = []
+    for line in text.splitlines():
+        m = _ASSIGN.match(line)
+        if not m or not _SECRET_KEY.search(m.group(1)) or not m.group(3).strip():
+            continue
+        name = m.group(1)
+        readable = " and it is readable by other users" if mode & 0o044 else ""
+        found.append(Finding(
+            check="config-plaintext-secret", subject=str(path),
+            severity=HIGH if mode & 0o044 else MEDIUM,
+            summary=f"{name} is stored in plaintext in fettle's config",
+            detail=(f"{name} is stored in plaintext in {path} (mode {mode:04o}"
+                    f"{readable}) — the key is in every backup and copy of the file, and "
+                    f"anything that prints or commits the file discloses it"),
+            fix=(f"set it in the environment instead (ANTHROPIC_API_KEY) and delete the "
+                 f"{name} line; rotate the key if the file was ever printed, shared or "
+                 f"committed")))
+    return found, 1
+
+
 def run(backend, ctx) -> AxisResult:
     res = AxisResult(name="filesystem", title="Filesystem hygiene")
     root = ctx.root
@@ -172,6 +286,17 @@ def run(backend, ctx) -> AxisResult:
                 check=f"mount-{opt}", subject=p, severity=sev,
                 detail=f"mounted without {opt} — {why}",
                 fix=f"add {opt} to the {p} entry in /etc/fstab"))
+
+    execs, examined, extra = exec_owner_findings(root)
+    res.findings += execs
+    res.checked += examined
+    if extra:
+        res.notes.append(f"{len(extra)} more program(s) in root's PATH that are not "
+                         f"root-owned (the first {_MAX_EXEC_FINDINGS} are findings)")
+        res.detail_rows.extend(extra)
+    secrets, looked = config_secret_findings(getattr(ctx, "user_home", None))
+    res.findings += secrets
+    res.checked += looked
 
     if inherited:
         # One line, not one per path. These are not findings: mount options are a
