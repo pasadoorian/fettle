@@ -1,4 +1,4 @@
-"""Storage — if an array loses a disk, will anything tell you?
+"""Storage: if an array loses a disk, will anything tell you?
 
 Software RAID is the case this exists for. ``mdadm --monitor`` is what turns "a member
 failed" into mail or a script call, and it needs somewhere to send it: a ``MAILADDR`` or
@@ -45,6 +45,9 @@ def arrays(mdstat: str) -> list[tuple[str, str, int | None, int | None]]:
         if not head:
             continue
         counts = _COUNT.search(block)
+        if head.group(2) == "inactive":
+            out.append((head.group(1), "inactive", None, None))
+            continue
         out.append((head.group(1), head.group(3) or head.group(2),
                     int(counts.group(1)) if counts else None,
                     int(counts.group(2)) if counts else None))
@@ -82,6 +85,14 @@ def alert_destination(root: Path) -> tuple[bool, bool]:
     return found, readable
 
 
+def _conf_path(root: Path) -> str:
+    """The mdadm.conf this host has, for the fix text: Debian's lives in /etc/mdadm/."""
+    for rel in _CONF_FILES:
+        if (root / rel).is_file():
+            return "/" + rel
+    return "/" + _CONF_FILES[0]
+
+
 def run(backend, ctx) -> AxisResult:
     res = AxisResult(name="storage", title="Storage")
     root = Path(getattr(ctx, "root", "/") or "/")
@@ -100,6 +111,17 @@ def run(backend, ctx) -> AxisResult:
         for n, lvl, want, up in found))
 
     for name, level, want, up in found:
+        if level == "inactive":
+            # `md127 : inactive sdb[0](S)`: the array did not assemble. This was parsed
+            # with the first member as the RAID level and no counts, so it said nothing,
+            # and an array that is not running at all is the worst state there is.
+            res.findings.append(Finding(
+                check="raid-inactive", subject=name, severity=HIGH,
+                summary="md array is not running (inactive)",
+                detail=(f"{name} is listed in /proc/mdstat as inactive, so it did not "
+                        f"assemble and its data is not available until it does"),
+                fix=f"mdadm --detail /dev/{name}; mdadm --examine on each member"))
+            continue
         if want is not None and up is not None and up < want:
             res.findings.append(Finding(
                 check="raid-degraded", subject=name, severity=HIGH,
@@ -121,12 +143,20 @@ def run(backend, ctx) -> AxisResult:
                     "member fail and has nowhere to report it, so the first notice is "
                     "likely the next failure"),
             fix=("add MAILADDR you@example.com, or PROGRAM /usr/local/bin/script, to "
-                 "/etc/mdadm.conf, then systemctl restart mdmonitor")))
+                 f"{_conf_path(root)}, then systemctl restart mdmonitor")))
 
     if command.which("systemctl"):
         proc = command.run(["systemctl", "is-active", _UNIT], capture=True, timeout=10)
         state = (proc.stdout or "").strip().splitlines()[0] if (proc.stdout or "").strip() else ""
-        if state and state != "active":
+        # is-active exits non-zero for every state but active and still prints the state,
+        # so the text is what is read. No text at all (a timeout, a host not booted with
+        # systemd) is not an answer, and was read as "nothing wrong".
+        if not state:
+            res.blind.append((f"{_UNIT} was NOT checked",
+                              "systemctl is-active gave no answer"
+                              + (f" (exit {proc.returncode})" if proc.returncode else ""),
+                              ""))
+        elif state != "active":
             res.findings.append(Finding(
                 check="raid-monitor-not-running", subject=_UNIT, severity=MEDIUM,
                 summary=f"{_UNIT} is {state}, so nothing watches the array",

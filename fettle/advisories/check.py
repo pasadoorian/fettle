@@ -234,8 +234,8 @@ def _render(findings, uncovered, manjaro, sources, scopes=(), dead_dirs=()):
         # older than what is installed, so the tracker cannot say whether the installed
         # version is exposed. They are kept out of the pending count because that count
         # is the one thing an upgrade cannot fix, and these may be nothing at all.
-        lines += ["", f"=== Tracker entries older than the installed version — no fix "
-                  f"recorded, not counted as pending ({len(stale)}) ==="
+        lines += ["", "=== Open tracker entries naming an older version: no fix recorded, "
+                  f"so whether the installed version is affected is NOT known ({len(stale)}) ==="
                   + _count_note(stale, len(stale_f))]
         shi = [(f, e) for f, e in stale if base.severity_rank(f.severity) >= 3]
         slo = [(f, e) for f, e in stale if base.severity_rank(f.severity) < 3]
@@ -255,7 +255,7 @@ def _render(findings, uncovered, manjaro, sources, scopes=(), dead_dirs=()):
         # interpreter they belong to is gone, so none of these packages can be imported
         # and there is nothing to upgrade. Not scanned, which is said so it cannot read
         # as "scanned and clean".
-        lines += ["", f"Python user-site directories with no interpreter installed — NOT "
+        lines += ["", f"Python user-site directories with no interpreter installed: NOT "
                   f"scanned ({len(dead_dirs)})"]
         lines += [f"  {path}  ({n} installed package(s), nothing can import them)"
                   for path, n in dead_dirs]
@@ -341,6 +341,10 @@ def run(ctx) -> None:
     scopes = [(p.source, p.scope(ctx)) for p in provs]
     dead_dirs = [d for p in provs if hasattr(p, "dead_user_sites")
                  for d in p.dead_user_sites(ctx)]
+    for path, _n in dead_dirs:
+        # On the coverage list too, so the end of the run cannot read as all scanned.
+        out.not_checked(f"{path}: Python user-site packages",
+                        "no interpreter for this version was found, so it was not scanned")
     lines, data = _render(findings, uncovered, _is_manjaro(ctx),
                           [p.source for p in provs], scopes, dead_dirs)
     data["coverage"] = {"current": not degraded, "degraded": degraded}
@@ -364,7 +368,7 @@ def run(ctx) -> None:
     line = (f"{counts['pending']} pending, "
             f"{counts['fixed_available']} fix-available")
     if counts["tracker_stale"]:
-        line += f", {counts['tracker_stale']} stale tracker entries not counted"
+        line += f", {_open_entries(counts['tracker_stale'])} for older versions"
     crit = [f for f in findings
             if _is_fixable(f) and base.severity_rank(f.severity) >= 4]
     if degraded:
@@ -381,10 +385,19 @@ def run(ctx) -> None:
         # Unpatched CVEs are open items, not an accomplishment.
         out.summary_warn(line)
     elif counts["tracker_stale"]:
-        out.summary_add(f"nothing known-vulnerable — {counts['tracker_stale']} tracker "
-                        "entries predate the installed versions and record no fix")
+        # A warning, not a tick. These groups are still open and record no fix, so the
+        # tracker has not said the installed version is safe (see base.TRACKER_STALE).
+        n = counts["tracker_stale"]
+        out.summary_warn(f"{_open_entries(n)} {'names' if n == 1 else 'name'} an older "
+                         "version than installed and record"
+                         f"{'s' if n == 1 else ''} no fix; whether the installed version "
+                         "is affected is not known")
     else:
         out.summary_add("nothing known-vulnerable")
+
+
+def _open_entries(n: int) -> str:
+    return f"{n} open tracker entr{'y' if n == 1 else 'ies'}"
 
 
 def update(ctx) -> None:
@@ -462,8 +475,14 @@ def security_note(ctx) -> None:
                         for f in p.findings(ctx, conn)]
         finally:
             conn.close()
-        findings = [f for f in _apply_filters(findings, cfg)
-                    if f.status != base.TRACKER_STALE]
+        findings = _apply_filters(findings, cfg)
+        open_groups = _group([f for f in findings if f.status == base.TRACKER_STALE])
+        findings = [f for f in findings if f.status != base.TRACKER_STALE]
+        if open_groups:
+            # Mentioned, not counted as known-vulnerable: the tracker records no fix for
+            # them and does not say the installed version is safe either.
+            out.note(f"security: {_open_entries(len(open_groups))} for older versions "
+                     "than installed, with no fix recorded; see `fettle advisory-check`")
         if not findings:
             return
         # Count what `fettle advisory-check` shows. Counting raw findings here said

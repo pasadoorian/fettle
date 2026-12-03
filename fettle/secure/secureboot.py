@@ -142,15 +142,22 @@ def _cert_expiry(scan, now: datetime, *, sb_disabled: bool = False) -> None:
     pca_days = _days_until(_PCA_EXPIRY, now)
 
     kek11 = "Microsoft Corporation KEK CA 2011" in kek_data
-    kek23 = "Microsoft Corporation KEK CA 2023" in kek_data
+    # Both spellings. The 2023 KEK's subject is reported as "Microsoft Corporation KEK 2K
+    # CA 2023", which the shorter name never matched; that spelling is from the 2026-12
+    # review and has not been seen enrolled on a machine here.
+    kek23 = any(n in kek_data for n in ("Microsoft Corporation KEK CA 2023",
+                                        "Microsoft Corporation KEK 2K CA 2023"))
     uefi11 = "Microsoft Corporation UEFI CA 2011" in db_data
     uefi23 = "Microsoft UEFI CA 2023" in db_data
     oprom23 = "Microsoft Option ROM UEFI CA 2023" in db_data
     win11 = "Microsoft Windows Production PCA 2011" in db_data
     win23 = "Windows UEFI CA 2023" in db_data
 
-    if sb_disabled and not (kek11 or kek23 or uefi11 or uefi23 or oprom23 or win11 or win23):
-        # Seven rows saying "Not present" -- four of them warnings -- on a machine with
+    # "Microsoft" nowhere in either store, not just none of the seven names: the line below
+    # says no Microsoft certificate is present, and a name this list does not know would
+    # otherwise make that untrue.
+    if sb_disabled and "Microsoft" not in kek_data and "Microsoft" not in db_data:
+        # Seven rows saying "Not present", four of them warnings, on a machine with
         # Secure Boot off and no Microsoft certificate in either store. The 2026 expiry
         # concerns certificates a firmware trusts while it enforces Secure Boot; with
         # nothing enrolled and enforcement off there is nothing to expire and nothing to
@@ -158,7 +165,7 @@ def _cert_expiry(scan, now: datetime, *, sb_disabled: bool = False) -> None:
         # on the line above. Measured on a Ryzen workstation: 4 of the 7 warnings in its
         # sys-audit report were this.
         scan.status("Certificate Expiration (2026)",
-                    "not applicable — Secure Boot is disabled and no Microsoft Secure "
+                    "not applicable: Secure Boot is disabled and no Microsoft Secure "
                     "Boot certificate is present in the KEK or db, so there is nothing "
                     "to expire or migrate", "info")
         return

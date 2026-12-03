@@ -135,15 +135,41 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
+def _writable_reasons(st, *, directory: bool = False) -> list[str]:
+    """Why a user other than root can change a file or directory with this stat."""
+    reasons = []
+    mode = statmod.S_IMODE(st.st_mode)
+    if st.st_uid != _ROOT_UID:
+        reasons.append(f"owned by {_owner(st.st_uid)}")
+    sticky = directory and st.st_mode & statmod.S_ISVTX
+    if st.st_mode & statmod.S_IWOTH and not sticky:
+        reasons.append(f"writable by every user ({mode:04o})")
+    elif st.st_mode & statmod.S_IWGRP and st.st_gid != 0 and not sticky:
+        reasons.append(f"writable by group {_group(st.st_gid)} ({mode:04o})")
+    return reasons
+
+
+def _group(gid: int) -> str:
+    try:
+        import grp
+        return f"{grp.getgrgid(gid).gr_name} (gid {gid})"
+    except (ImportError, KeyError):
+        return f"gid {gid}"
+
+
 def exec_owner_findings(root: Path) -> tuple[list[Finding], int, list[str]]:
     """``(findings, files examined, extra rows)`` for programs in root's PATH that a
     non-root user owns or anyone can write.
 
     Whoever owns an executable can replace it, so when root or a sudo rule runs it the
-    owner has run code as root. Measured 2026-12-02: ``/usr/bin/ENDS`` was owned by the
-    login user on a host where every other file in ``/usr/bin`` was root's. Only regular
+    owner has run code as root. Measured 2026-12-02: one program in ``/usr/bin`` was owned
+    by the login user on a host where every other file there was root's. Only regular
     files with an execute bit are looked at, and symlinks are not followed: the target of
     one in these directories is examined where it lives, if it lives in one of them.
+
+    The directories are judged too. One a user owns or can write lets that user add a
+    program that shadows a system one, which no per-file test sees (2026-12 review). Group
+    write counts only when the group is not root's.
     """
     found: list[Finding] = []
     extra: list[str] = []
@@ -153,12 +179,22 @@ def exec_owner_findings(root: Path) -> tuple[list[Finding], int, list[str]]:
         base = root / d.lstrip("/")
         try:
             real = base.resolve()
-            if not real.is_dir() or real.stat().st_ino in seen:
+            dst = real.stat()
+            if not real.is_dir() or (dst.st_dev, dst.st_ino) in seen:
                 continue                 # merged-usr: /bin -> usr/bin is one directory
-            seen.add(real.stat().st_ino)
+            seen.add((dst.st_dev, dst.st_ino))
             entries = list(os.scandir(real))
         except OSError:
             continue
+        dir_reasons = _writable_reasons(dst, directory=True)
+        if dir_reasons:
+            found.append(Finding(
+                check="exec-dir-not-root-owned", subject=d, severity=HIGH,
+                summary=f"a directory in root's PATH is {' and '.join(dir_reasons)}",
+                detail=(f"{d} is {' and '.join(dir_reasons)}, so a user can add a program "
+                        f"there that root or a sudo rule finds by name ahead of the system "
+                        f"one, or replace one that is already there"),
+                fix=f"chown root:root {d} && chmod 755 {d}"))
         for entry in entries:
             try:
                 st = entry.stat(follow_symlinks=False)
@@ -167,16 +203,12 @@ def exec_owner_findings(root: Path) -> tuple[list[Finding], int, list[str]]:
             if not statmod.S_ISREG(st.st_mode) or not st.st_mode & 0o111:
                 continue
             examined += 1
-            reasons = []
-            if st.st_uid != _ROOT_UID:
-                reasons.append(f"owned by {_owner(st.st_uid)}")
-            if st.st_mode & statmod.S_IWOTH:
-                reasons.append(f"writable by every user ({statmod.S_IMODE(st.st_mode):04o})")
+            reasons = _writable_reasons(st)
             if not reasons:
                 continue
             shown = f"{d}/{entry.name}"
             line = f"{shown} is {' and '.join(reasons)}"
-            if len(found) >= _MAX_EXEC_FINDINGS:
+            if sum(f.check == "exec-not-root-owned" for f in found) >= _MAX_EXEC_FINDINGS:
                 extra.append(line)
                 continue
             found.append(Finding(

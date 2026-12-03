@@ -727,9 +727,9 @@ def _render_advisories(data: dict) -> str:
            '<p><strong>Fix available</strong> '
            '<span class=muted>(installed trails a security fix)</span></p>', _table(fixable)]
     if stale:
-        out += ['<p><strong>Tracker entries older than the installed version</strong> '
-                '<span class=muted>(open group, no fix recorded, not counted as pending)'
-                '</span></p>', _table(stale)]
+        out += ['<p><strong>Open tracker entries naming an older version</strong> '
+                '<span class=muted>(no fix recorded, so whether the installed version is '
+                'affected is not known)</span></p>', _table(stale)]
     dead = data.get("dead_user_sites") or []
     if dead:
         out.append('<p class=muted>Python user-site directories with no interpreter installed '
@@ -825,7 +825,8 @@ def _is_empty(entry: dict) -> bool:
         # packages it cannot see at all. A host with no tracked CVEs and 77 untracked
         # packages was rendering as nothing to report.
         return not (data.get("findings") or any((data.get("uncovered") or {}).values())
-                    or (data.get("coverage") or {}).get("degraded"))
+                    or (data.get("coverage") or {}).get("degraded")
+                    or data.get("dead_user_sites"))
     return False                                    # upgrade-check / unknown: keep
 
 
@@ -1039,7 +1040,20 @@ def _host_problems(host: dict, *, stale_days: int, now=None) -> list[tuple[int, 
         data = e.get("data") or {}
         if tool in ("pkg-audit", "advisory-check"):
             tally: dict[str, int] = {}
-            for f in data.get("findings") or []:
+            rows = data.get("findings") or []
+            if tool == "advisory-check":
+                # Open tracker entries for older versions are counted apart, as the CLI
+                # does: not "a known CVE", and not nothing either.
+                stale = sum(1 for f in rows if f.get("status") == "tracker_stale")
+                rows = [f for f in rows if f.get("status") != "tracker_stale"]
+                if stale:
+                    out.append((2, f"{stale} open tracker entr{'y' if stale == 1 else 'ies'} "
+                                   "for older versions, fix not recorded"))
+                dead = data.get("dead_user_sites") or []
+                if dead:
+                    out.append((1, f"{len(dead)} Python user-site director"
+                                   f"{'y' if len(dead) == 1 else 'ies'} not scanned"))
+            for f in rows:
                 sev = _sev(f.get("severity"))
                 tally[sev] = tally.get(sev, 0) + 1
             if tally:

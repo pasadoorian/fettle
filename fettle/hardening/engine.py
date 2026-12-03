@@ -76,8 +76,10 @@ def is_elf(path: str) -> bool:
         return False
 
 
-# Section names the Go linker always writes. Either one is enough, and neither appears in
-# a C or Rust binary.
+# Section names the Go linker writes. Either one is enough. A plain C or Rust binary has
+# neither; a C program linked with a Go c-archive, and the C half of a cgo program, carry
+# them too, and their C code then goes unassessed for canary and FORTIFY. Accepted because
+# the alternative held every Go program to checks it cannot pass.
 _GO_SECTIONS = {b".go.buildinfo", b".note.go.buildid"}
 # Checks Go cannot satisfy by construction (see correction 5).
 _GO_NOT_ASSESSED = ("canary", "fortify_source")
@@ -107,6 +109,10 @@ def is_go_binary(path: str) -> bool:
                 shentsize, shnum, shstrndx = struct.unpack_from(end + "HHH", hdr, 0x2E)
                 fmt, want = end + "IIIIII", 24
             if not shoff or not shnum or shstrndx >= shnum or shentsize < want:
+                return False
+            # Bounded by the file: a crafted header (shentsize = shnum = 65535) asked for
+            # about 4 GB here and raised MemoryError, which nothing caught (2026-12 review).
+            if shoff + shentsize * shnum > os.fstat(fh.fileno()).st_size:
                 return False
             fh.seek(shoff)
             table = fh.read(shentsize * shnum)

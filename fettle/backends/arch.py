@@ -212,7 +212,7 @@ class ArchBackend(PackageBackend):
                     noise.append(line)          # no quoted file: not a verdict
                 elif "read error" in line:
                     unreadable.append(line)
-                elif is_regenerated(path, family="arch"):
+                elif is_regenerated(path, family="arch", root=scan.root):
                     expected.append(line)
                 else:
                     altered.append(line)

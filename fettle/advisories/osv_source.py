@@ -233,11 +233,32 @@ class OsvLanguageSource(base.AdvisoryProvider):
         """
         if version == f"{sys.version_info.major}.{sys.version_info.minor}":
             return True
-        if shutil.which(f"python{version}"):
+        exe = f"python{version}"
+        if shutil.which(exe):
             return True
-        return any(any(home.glob(pat)) for pat in (
+        # Fixed locations as well as PATH. Under sudo `which` searches root's
+        # secure_path, not the invoking user's PATH, and a conda or /opt interpreter
+        # imports from ~/.local/lib/pythonX.Y exactly as a system one does. Declaring
+        # its user-site dead would move real findings into a line that says nothing can
+        # import them (2026-12 review). When in doubt the directory stays scanned.
+        fixed = [Path(d) / exe for d in ("/usr/bin", "/usr/local/bin", "/bin",
+                                         "/home/linuxbrew/.linuxbrew/bin")]
+        fixed += [home / d / exe for d in (".local/bin", "bin")]
+        if any(p.exists() for p in fixed):
+            return True
+        patterns = (
             f".local/share/uv/python/cpython-{version}.*",
-            f".pyenv/versions/{version}*", f".asdf/installs/python/{version}*"))
+            f".pyenv/versions/{version}*", f".asdf/installs/python/{version}*",
+            f".local/share/mise/installs/python/{version}*",
+            f".rye/py/cpython@{version}.*", f".local/share/pdm/python/cpython@{version}.*",
+            # conda-family base installs and their environments
+            f"*conda*/bin/{exe}", f"mini*/bin/{exe}", f"mamba*/bin/{exe}",
+            f"*conda*/envs/*/bin/{exe}", f"mini*/envs/*/bin/{exe}",
+            f".conda/envs/*/bin/{exe}",
+        )
+        if any(any(home.glob(pat)) for pat in patterns):
+            return True
+        return any(Path("/opt").glob(f"*/bin/{exe}"))
 
     def _user_sites(self, ctx) -> list[tuple[Path, bool]]:
         """``(user site-packages dir, its interpreter still exists)``."""

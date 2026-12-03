@@ -174,7 +174,7 @@ def _chipsec_start_failure(scan, text: str, rc: int) -> tuple[str, str] | None:
     hint = ""
     if built and running and running not in built:
         why += f"; the running kernel {running} has no chipsec module"
-        hint = (f"chipsec modules exist for {', '.join(built)} — boot one of those, "
+        hint = (f"chipsec modules exist for {', '.join(built)}; boot one of those, "
                 f"or build the module for {running} (`dkms status | grep chipsec`).")
     elif not built:
         hint = "no chipsec kernel module is installed for any kernel under /lib/modules."
@@ -233,12 +233,12 @@ def firmware(scan) -> None:
         start = _chipsec_start_failure(scan, text, rc)
         if start is not None:
             why, hint = start
-            scan.status("Chipsec", f"could not start (exit {rc}) — {why}; firmware was "
+            scan.status("Chipsec", f"could not start (exit {rc}): {why}; firmware was "
                         "NOT audited", "error", blind=True)
             if hint:
                 scan.dim(hint)
             scan.output.not_checked("firmware audit (chipsec)",
-                                    f"chipsec could not start (exit {rc}) — {why}")
+                                    f"chipsec could not start (exit {rc}): {why}")
             if scan.verbose:
                 scan.result(text)
             return
@@ -348,7 +348,7 @@ def intel_me(scan) -> None:
         # Said plainly, and kept as `info` so it is not counted as a warning. An AMD
         # CPU's equivalent (the PSP) is not examined here, and the line says so.
         what = "this is not an Intel CPU" if vendor == "none" else f"this CPU is {vendor}"
-        scan.status("Intel ME", f"not applicable — {what}, so it has no Intel Management "
+        scan.status("Intel ME", f"not applicable: {what}, so it has no Intel Management "
                     "Engine (AMD's PSP is not examined by this check)", "info")
         return
     scan.sub("ME Version via MEI")

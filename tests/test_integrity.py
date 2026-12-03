@@ -15,9 +15,14 @@ from fettle.output import Output
 from fettle.secure.base import Scan
 
 
-def _scan(tools, responses):
+# A root that does not exist, so no test here reads the host's hooks or package DB by
+# accident: the Arch hook list depends on what is installed under the scanned root.
+_NO_ROOT = Path("/nonexistent-fettle-test-root")
+
+
+def _scan(tools, responses, root=_NO_ROOT):
     out = Output(color=False)
-    scan = Scan(output=out, root=Path("/"))
+    scan = Scan(output=out, root=root)
 
     def fake_run(cmd, *, as_user=None, capture=False, timeout=None):
         val = responses.get(tuple(cmd), "")
@@ -27,8 +32,8 @@ def _scan(tools, responses):
         patch("fettle.command.which", side_effect=lambda n: n in tools)
 
 
-def _emit(backend, tools, responses, capsys):
-    scan, p_run, p_which = _scan(tools, responses)
+def _emit(backend, tools, responses, capsys, root=_NO_ROOT):
+    scan, p_run, p_which = _scan(tools, responses, root)
     with p_run, p_which:
         backend.verify_integrity(scan)
     cap = capsys.readouterr()
@@ -135,24 +140,52 @@ _HOOK_PATCHED = ("/etc/grub.d/30_os-prober",
                  "/opt/vscodium-bin/resources/app/product.json")
 
 
-def test_files_an_arch_hook_patches_are_expected_on_arch_only():
+def _manjaro_root(root: Path) -> Path:
+    """The hooks and scriptlet that rewrite the four files, as installed on Manjaro."""
+    hooks = root / "usr/share/libalpm/hooks"
+    hooks.mkdir(parents=True)
+    for name in ("grub-initrd-generation-fix.hook", "networkmanager-connectivity.hook",
+                 "vscodium-marketplace.hook"):
+        (hooks / name).write_text("[Trigger]\n")
+    local = root / "var/lib/pacman/local/pacman-contrib-1.13.1-2"
+    local.mkdir(parents=True)
+    (local / "install").write_text("post_upgrade() {\n  rm -fv /usr/share/man/man8/rankmirrors.8.gz\n}\n")
+    return root
+
+
+def test_files_a_hook_patches_are_expected_only_where_the_hook_is_installed(tmp_path):
     """4 of 5 differences on a Manjaro host after the 2026-12-01 upgrade were files a
-    pacman hook or scriptlet rewrites after install. They are Arch's hooks, so on Debian
-    or RHEL the same paths differing is still a finding."""
+    pacman hook or scriptlet rewrites after install. Those hooks are Manjaro's and an AUR
+    package's, so on vanilla Arch, Debian or RHEL the same paths differing is a finding."""
     from fettle.backends.base import is_regenerated
+    manjaro = _manjaro_root(tmp_path / "manjaro")
+    vanilla = tmp_path / "vanilla"
+    vanilla.mkdir()
     for path in _HOOK_PATCHED:
-        assert is_regenerated(path, family="arch"), path
-        assert not is_regenerated(path), path
-    assert not is_regenerated("/etc/grub.d/10_linux", family="arch")
-    assert not is_regenerated("/usr/lib/python3.14/site-packages/chipsec/library/module_ids.json",
-                              family="arch")
+        assert is_regenerated(path, family="arch", root=manjaro), path
+        assert not is_regenerated(path, family="arch", root=vanilla), path
+        assert not is_regenerated(path, root=manjaro), path
+    assert not is_regenerated("/etc/grub.d/10_linux", family="arch", root=manjaro)
+    # the glob no longer crosses a directory
+    assert not is_regenerated("/opt/vscodium/evil/resources/app/product.json",
+                              family="arch", root=manjaro)
 
 
-def test_arch_integrity_lists_hook_patched_files_as_expected_not_unexplained(capsys):
+def test_a_scriptlet_that_does_not_mention_the_file_is_not_evidence(tmp_path):
+    from fettle.backends.base import is_regenerated
+    local = tmp_path / "var/lib/pacman/local/pacman-contrib-1.13.1-1"
+    local.mkdir(parents=True)
+    (local / "install").write_text("post_install() { :; }\n")
+    assert not is_regenerated("/usr/share/man/man8/rankmirrors.8.gz", family="arch",
+                              root=tmp_path)
+
+
+def test_arch_integrity_lists_hook_patched_files_as_expected_not_unexplained(capsys, tmp_path):
     lines = "".join(f"pkg: '{p}' sha256sum mismatch\n" for p in _HOOK_PATCHED)
     lines += "chipsec-git: '/usr/lib/python3.14/site-packages/chipsec/library/module_ids.json' sha256sum mismatch\n"
     out = _emit(ArchBackend(), {"paccheck", "pacman"},
-                {("paccheck", "--sha256sum", "--quiet"): lines}, capsys)
+                {("paccheck", "--sha256sum", "--quiet"): lines}, capsys,
+                root=_manjaro_root(tmp_path))
     assert "Package Integrity: 1 file(s) differ" in out
     assert "Expected differences: 4 file(s) regenerated" in out
     assert "module_ids.json" in out
@@ -322,3 +355,12 @@ def test_an_all_blind_run_does_not_also_say_the_files_match(capsys):
     out = capsys.readouterr().out
     assert "did NOT verify" in out
     assert "installed files match their packages" not in out
+
+
+def test_vanilla_arch_reports_a_changed_os_prober_script(capsys):
+    """grub-mkconfig runs /etc/grub.d/30_os-prober as root. With no hook that patches it,
+    a difference is unexplained, not expected."""
+    out = _emit(ArchBackend(), {"paccheck", "pacman"},
+                {("paccheck", "--sha256sum", "--quiet"):
+                 "grub: '/etc/grub.d/30_os-prober' sha256sum mismatch\n"}, capsys)
+    assert "Package Integrity: 1 file(s) differ" in out

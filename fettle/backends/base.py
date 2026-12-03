@@ -62,32 +62,61 @@ _REGENERATED = (
 # so a difference there would be a real finding. All four were measured on a Manjaro host
 # (2026-12-02 pkg-integrity report, the hook files under /usr/share/libalpm/hooks, and
 # /var/log/pacman.log), and were 4 of that report's 5 differences.
+#
+# Each entry names what does the rewriting, and applies only when that is present under
+# the scanned root. None of the four is vanilla Arch's: on the measuring host
+# `networkmanager-connectivity.hook` belongs to manjaro-system, `os-prober` and
+# `pacman-contrib` are Manjaro builds (Packager mark@manjaro.org), and
+# `vscodium-marketplace` is an AUR package. Unconditionally, on vanilla Arch or
+# EndeavourOS a changed /etc/grub.d/30_os-prober, which grub-mkconfig runs as root, would
+# have been filed as expected and shown only with --verbose (2026-12 review).
+#
+# (path regex, evidence glob relative to the root, text the evidence must contain or "")
 _REGENERATED_ARCH = (
     # grub's file, sed-patched by os-prober's grub-initrd-generation-fix.hook whenever
     # grub or os-prober is upgraded
-    "/etc/grub.d/30_os-prober",
+    (r"/etc/grub\.d/30_os-prober",
+     "usr/share/libalpm/hooks/grub-initrd-generation-fix.hook", ""),
     # manjaro-system's networkmanager-connectivity.hook rewrites `uri=` to ping.manjaro.org
-    "/usr/lib/NetworkManager/conf.d/20-connectivity.conf",
-    # pacman-contrib's install scriptlet deletes it and links it to pacman-mirrors.8.gz
-    # (pacman.log: "removed '.../rankmirrors.8.gz'" straight after "upgraded pacman-contrib")
-    "/usr/share/man/man8/rankmirrors.8.gz",
+    (r"/usr/lib/NetworkManager/conf\.d/20-connectivity\.conf",
+     "usr/share/libalpm/hooks/networkmanager-connectivity.hook", ""),
+    # Manjaro's pacman-contrib install scriptlet deletes it and links it to
+    # pacman-mirrors.8.gz (pacman.log: "removed '.../rankmirrors.8.gz'" straight after
+    # "upgraded pacman-contrib")
+    (r"/usr/share/man/man8/rankmirrors\.8\.gz",
+     "var/lib/pacman/local/pacman-contrib-*/install", "rankmirrors.8.gz"),
     # vscodium-marketplace.hook runs patch.py over product.json after any vscodium
     # package. Only /opt/vscodium-bin was measured; the hook's target list names seven
-    # sibling packages that share it, so the glob covers the /opt layout of those.
-    "/opt/vscodium*/resources/app/product.json",
+    # sibling packages that share it. [^/]* so the match cannot cross a directory.
+    (r"/opt/vscodium[^/]*/resources/app/product\.json",
+     "usr/share/libalpm/hooks/vscodium-marketplace.hook", ""),
 )
 
 
-def is_regenerated(path: str, *, family: str = "") -> bool:
+def is_regenerated(path: str, *, family: str = "", root: Path = Path("/")) -> bool:
     """Whether *path* is rewritten after install by a tool rather than by a person.
 
     Not "safe to ignore" — a real attacker could hide in one of these. It means the
     difference carries no information, because it is present on every machine.
-    ``family="arch"`` adds the files Arch/Manjaro hooks patch (see _REGENERATED_ARCH).
+    ``family="arch"`` adds the files a hook or scriptlet patches (see _REGENERATED_ARCH),
+    each only when the thing that patches it is installed under *root*.
     """
     import fnmatch
-    pats = _REGENERATED + (_REGENERATED_ARCH if family == "arch" else ())
-    return any(fnmatch.fnmatch(path, pat) for pat in pats)
+    import re
+    if any(fnmatch.fnmatch(path, pat) for pat in _REGENERATED):
+        return True
+    if family != "arch":
+        return False
+    for pattern, evidence, needle in _REGENERATED_ARCH:
+        if not re.fullmatch(pattern, path):
+            continue
+        for found in root.glob(evidence):
+            try:
+                if not needle or needle in found.read_text(errors="replace"):
+                    return True
+            except OSError:
+                continue
+    return False
 
 
 def sample_lines(lines: list[str], limit: int = 50) -> str:

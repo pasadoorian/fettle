@@ -1,4 +1,4 @@
-"""Containers — what do the running ones publish, and what are they holding?
+"""Containers: what do the running ones publish, and what are they holding?
 
 One ``docker ps -a -s`` answers both questions, so both are asked from it.
 
@@ -6,15 +6,16 @@ One ``docker ps -a -s`` answers both questions, so both are asked from it.
    means anything that can reach this host can reach that port. Docker adds its own
    iptables rules for published ports, and those normally run ahead of ufw and firewalld,
    so a host firewall that looks like it blocks the port frequently does not. Measured
-   2026-12-02: ``cvetool-web`` listened on ``0.0.0.0:5001`` on a host whose firewall
-   service was running, and the project's own compose file said ``"5001:5000"``.
+   2026-12-02: a local web app container listened on ``0.0.0.0:5001`` on a host whose
+   firewall service was running, and the project's own compose file said ``"5001:5000"``.
 2. **Is a writable layer very large?** Whatever a container writes outside a volume lives
    in its layer until the container is removed, so a stopped container keeps its disk.
    Measured on the same host: 15 containers, 14 of them 1.2 GB or smaller, and one
-   stopped ``jetkvm-emulated`` at 453 GB, which was about a quarter of the 1.7 TB in use.
+   stopped emulator container at 453 GB, which was about a quarter of the 1.7 TB in use.
 
 Docker only. Podman keeps per-user storage and a different ``ps`` column set, and
-reading it correctly would be its own axis; the axis says so rather than going quiet.
+reading it correctly would be its own axis. When podman is installed the axis says its
+containers were not examined, whether or not docker is there too.
 """
 
 from __future__ import annotations
@@ -74,8 +75,14 @@ def published_on_all_interfaces(ports: str) -> list[str]:
 
 def run(backend, ctx) -> AxisResult:
     res = AxisResult(name="containers", title="Containers")
+    if command.which("podman"):
+        # Rootless podman containers live in each user's storage. They were mentioned
+        # only when docker was absent, so a host with both said nothing about them.
+        res.blind.append(("podman containers were NOT examined",
+                          "this axis reads docker only", ""))
     if not command.which(_TOOL):
-        res.na = "docker is not installed (podman is not examined by this axis)"
+        if not res.blind:
+            res.na = "docker and podman are not installed"
         return res
 
     # `-s` makes docker measure every writable layer, and it is the slow part: 3.1 s on
@@ -90,9 +97,14 @@ def run(backend, ctx) -> AxisResult:
         return res
     if proc.returncode != 0:
         if "cannot connect" in err or "daemon running" in err:
-            res.na = "the docker daemon is not running, so no containers are published"
+            # Nothing is published with the daemon down, but stopped containers keep
+            # their writable layers on disk, and only the daemon can measure them.
+            res.blind.append(("container writable layers were NOT measured",
+                              "the docker daemon is not running, so nothing is published "
+                              "now, but the disk held by stopped containers is unknown",
+                              ""))
         else:
-            why = ("permission denied reading the docker socket — run as root or as a "
+            why = ("permission denied reading the docker socket; run as root or as a "
                    "member of the docker group" if "permission denied" in err
                    else f"docker ps exited {proc.returncode}")
             res.blind.append(("containers were NOT checked", why, ""))

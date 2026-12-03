@@ -664,6 +664,43 @@ def test_is_go_binary_survives_malformed_elf(tmp_path):
     assert engine.is_go_binary(str(text)) is False
 
 
+def test_a_huge_section_table_in_a_small_file_is_refused_before_it_is_read(tmp_path):
+    """shentsize = shnum = 65535 asked for about 4 GB and could raise MemoryError."""
+    import struct
+    hdr = bytearray(64)
+    hdr[:4] = b"\x7fELF"
+    hdr[4], hdr[5] = 2, 1
+    struct.pack_into("<Q", hdr, 0x28, 64)
+    struct.pack_into("<HHH", hdr, 0x3A, 65535, 65535, 1)
+    f = tmp_path / "crafted"
+    f.write_bytes(bytes(hdr) + b"\0" * 64)
+    real_open = open
+    sizes = []
+
+    class _Watch:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def read(self, n=-1):
+            sizes.append(n)
+            return self._fh.read(n)
+
+        def __getattr__(self, k):
+            return getattr(self._fh, k)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._fh.close()
+
+    import builtins
+    from unittest.mock import patch
+    with patch.object(builtins, "open", lambda *a, **k: _Watch(real_open(*a, **k))):
+        assert engine.is_go_binary(str(f)) is False
+    assert max(sizes) <= 64
+
+
 def test_the_go_count_reaches_the_report_and_the_json():
     from fettle.hardening import report
     scan = {"analyzed": 10, "static": 1, "unreadable": 0, "go": 4, "total": 11}

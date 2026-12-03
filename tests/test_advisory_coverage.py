@@ -92,7 +92,9 @@ def test_user_site_without_an_interpreter_is_reported_not_scanned(tmp_path, monk
     """~/.local/lib/pythonX.Y for a removed interpreter: nothing can import it."""
     home = tmp_path / "invoker"
     live = home / f".local/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
-    dead = home / ".local/lib/python2.7/site-packages"
+    # 1.7 rather than a real old version: the lookup also checks fixed system
+    # directories, and a host with /usr/bin/python2.7 would make this pass by accident.
+    dead = home / ".local/lib/python1.7/site-packages"
     for sp, pkg in ((live, "requests-2.0.dist-info"), (dead, "urllib3-1.0.dist-info"),
                     (dead, "six-1.0.dist-info")):
         (sp / pkg).mkdir(parents=True)
@@ -116,6 +118,24 @@ def test_user_site_interpreter_found_on_path_or_under_uv_stays_scanned(tmp_path,
     src = OsvLanguageSource()
     assert {p for _, p in src._environments(ctx)} >= {path_py, uv_py, odd}
     assert src.dead_user_sites(ctx) == []
+
+
+@pytest.mark.parametrize("where", [
+    "miniconda3/bin/python1.8", "miniforge3/envs/ml/bin/python1.8",
+    ".local/share/mise/installs/python/1.8.4/bin/python1.8", ".local/bin/python1.8",
+])
+def test_an_interpreter_outside_path_keeps_its_user_site_scanned(tmp_path, monkeypatch, where):
+    """Under sudo `which` sees root's secure_path, and conda, mise and ~/.local/bin
+    interpreters import from ~/.local/lib/pythonX.Y like any other (2026-12 review)."""
+    home = tmp_path / "invoker"
+    sp = home / ".local/lib/python1.8/site-packages"
+    (sp / "requests-2.0.dist-info").mkdir(parents=True)
+    exe = home / where
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    ctx = SimpleNamespace(user_home=home, config=Config())
+    assert OsvLanguageSource().dead_user_sites(ctx) == []
 
 
 def test_render_names_dead_user_sites_as_not_scanned():

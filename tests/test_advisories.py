@@ -1027,7 +1027,7 @@ def test_render_keeps_stale_rows_out_of_pending_and_out_of_fix_available():
     assert data["counts"]["fixed_available"] == 0
     assert data["counts"]["tracker_stale"] == 1
     # the row is shown, with the reason, under its own heading
-    head = text.index("Tracker entries older than the installed version")
+    head = text.index("Open tracker entries naming an older version")
     assert "arch/pam 1.7.3" in text[head:] and "affected 1.7.0" in text[head:]
     assert "arch/pam" not in text[:head]
     assert data["findings"][1]["affected_version"] == "1.7.0"
@@ -1038,12 +1038,37 @@ class _StaleOnlyProvider(_StubProvider):
         return [_stale()]
 
 
-def test_stale_only_is_not_a_warning_and_a_stale_critical_is_not_a_critical_fix(tmp_path):
+def test_stale_only_is_a_warning_not_a_clean_result_and_not_a_critical_fix(tmp_path):
+    """The group is still open and records no fix. arch-audit counts it against every
+    installed version, and a pkgrel-only rebuild lands here with the code unchanged, so
+    "nothing known-vulnerable" under a green tick was a claim the tracker never made.
+    It is a warning: it does not fail a sweep, and it is not a Critical with a fix."""
     ctx = _ctx(tmp_path)
     with patch("fettle.advisories.check._providers", lambda: [_StaleOnlyProvider()]):
         check.run(ctx)
     out = ctx.output
-    assert not out._failures and not out._warnings       # a Critical-severity stale row
-    line = " ".join(out._summary)                         # must not fail a sweep
-    assert "nothing known-vulnerable" in line and "1 tracker entries" in line
-    assert "CRITICAL" not in line
+    assert not out._failures
+    assert not any("nothing known-vulnerable" in s for s in out._summary)
+    line = " ".join(out._warnings)
+    assert "1 open tracker entry names an older version" in line
+    assert "is not known" in line and "CRITICAL" not in line
+
+
+def test_the_pre_update_note_mentions_open_tracker_entries(tmp_path, capsys):
+    """They used to be dropped from the note entirely."""
+    _note(tmp_path, [_stale()])
+    out = capsys.readouterr().out
+    assert "1 open tracker entry for older versions" in out
+    assert "known-vulnerable" not in out            # not counted as a known CVE
+
+
+def test_the_dashboard_counts_open_tracker_entries_apart_from_known_cves():
+    from fettle import htmlreport
+    host = {"reports": [{"tool": "advisory-check", "timestamp": "20261202-120000",
+                         "data": {"findings": [base.advisory_to_dict(_stale())],
+                                  "dead_user_sites": [{"path": "~/.local/lib/python3.10",
+                                                       "packages": 4}]}}]}
+    lines = [t for _r, t in htmlreport._host_problems(host, stale_days=10_000)]
+    assert "1 open tracker entry for older versions, fix not recorded" in lines
+    assert "1 Python user-site directory not scanned" in lines
+    assert not any("known CVE" in t for t in lines)

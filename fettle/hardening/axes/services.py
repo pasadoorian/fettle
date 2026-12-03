@@ -200,20 +200,40 @@ def _tamperable(root: Path, path: str) -> str:
     Walks from the file up to ``/``, because a root-owned file inside a directory a user
     owns can still be swapped by that user. A sticky world-writable directory is not
     counted: the sticky bit stops other users replacing root's files in it.
+
+    Only regular files and directories are judged. ``/dev/null`` is 0666 by design and
+    turns up in ExecStop lines (``arptables-restore < /dev/null`` in two units on the
+    reviewing host), so a mode test alone reported it as a file a user can edit. A file
+    that does not exist is judged by its directory, because whoever can write the
+    directory can create it. Group write counts when the group is not root's.
     """
     p = Path(path)
     for part in (p, *p.parents):
         try:
             st = os.stat(root / str(part).lstrip("/")) if str(part) != "/" else os.stat(root)
         except OSError:
-            return ""                      # absent: nothing there to tamper with
+            if part == p:
+                continue                   # absent: whoever can write the parent can create it
+            return ""
+        if not (statmod.S_ISREG(st.st_mode) or statmod.S_ISDIR(st.st_mode)):
+            return ""                      # a device node, socket or FIFO, not content
         what = "it is" if part == p else f"its parent {part} is"
         if st.st_uid != _ROOT_UID:
             return f"{what} owned by {_user_name(st.st_uid)}"
         sticky_dir = statmod.S_ISDIR(st.st_mode) and st.st_mode & statmod.S_ISVTX
         if st.st_mode & statmod.S_IWOTH and not sticky_dir:
             return f"{what} writable by every user"
+        if st.st_mode & statmod.S_IWGRP and st.st_gid != 0 and not sticky_dir:
+            return f"{what} writable by group {_group_name(st.st_gid)}"
     return ""
+
+
+def _group_name(gid: int) -> str:
+    try:
+        import grp
+        return f"{grp.getgrgid(gid).gr_name} (gid {gid})"
+    except (ImportError, KeyError):
+        return f"gid {gid}"
 
 
 def _user_name(uid: int) -> str:
@@ -227,8 +247,8 @@ def _user_name(uid: int) -> str:
 def exec_findings(root: Path, text: str) -> list[Finding]:
     """Root-run units whose command line names a file a non-root user can modify.
 
-    Measured 2026-12-02: ``wireguard-pdx-lab.service`` ran
-    ``/usr/bin/wg-quick up /home/paulda/vpn/PDX-LAB.conf`` as root. ``wg-quick`` runs the
+    Measured 2026-12-02: a WireGuard unit ran ``/usr/bin/wg-quick up
+    /home/<user>/vpn/<site>.conf`` as root. ``wg-quick`` runs the
     ``PreUp`` and ``PostUp`` lines of that file through a shell, so the login user could
     edit one line and have it run as root at the next start. The program itself was
     root-owned and unremarkable, which is why the unpackaged-service check did not see it.
@@ -267,6 +287,34 @@ def exec_findings(root: Path, text: str) -> list[Finding]:
                  f"unit at that copy: systemctl cat {unit}")))
     return found
 
+
+
+#: Bounded because systemctl talks to PID 1 over D-Bus and can wedge with it.
+_SHOW_TIMEOUT = 60
+
+
+def _exec_lines(units: list[str]) -> tuple[str, list[str]]:
+    """``systemctl show`` text for *units*, and the units it could not answer for.
+
+    One batch first. ``systemctl show`` fails the entire batch on a single name it
+    cannot resolve (see :func:`is_template`), and the first version discarded the exit
+    code, so a failed batch was an empty answer and no findings. On failure each unit
+    is asked alone, and the ones that still fail are returned for a blind entry.
+    """
+    props = ["-p", "Id", "-p", "User", *[f"-p{k}" for k in _EXEC_KEYS]]
+    proc = command.run(["systemctl", "show", *props, *units], capture=True,
+                       timeout=_SHOW_TIMEOUT)
+    if proc.ok:
+        return proc.stdout or "", []
+    texts, missed = [], []
+    for unit in units:
+        one = command.run(["systemctl", "show", *props, unit], capture=True,
+                          timeout=_SHOW_TIMEOUT)
+        if one.ok:
+            texts.append(one.stdout or "")
+        else:
+            missed.append(unit)
+    return "\n".join(texts), missed
 
 
 def _num(value) -> float:
@@ -329,9 +377,16 @@ def run(backend, ctx) -> AxisResult:
     # Root-run units that depend on a file a user can write. Only units that are running or
     # enabled, same as the exposure scoring, and one `systemctl show` for all of them.
     if active:
-        _, shown = _run(["systemctl", "show", "-p", "Id", "-p", "User",
-                         *[f"-p{k}" for k in _EXEC_KEYS], *sorted(active)])
+        shown, missed = _exec_lines(sorted(active))
         res.findings += exec_findings(Path(getattr(ctx, "root", "/") or "/"), shown)
+        if missed:
+            res.blind.append((f"command lines of {len(missed)} running or enabled unit(s)",
+                              "systemctl show could not answer for them, so whether they "
+                              "run a file a user can edit was NOT checked", ""))
+    else:
+        res.blind.append(("command lines of root-run units",
+                          "the running and enabled units could not be listed, so whether "
+                          "any runs a file a user can edit was NOT checked", ""))
 
     selected.sort(key=lambda s: (-s[1], s[0]))
     for unit, exposure, predicate in selected:

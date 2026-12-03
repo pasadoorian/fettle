@@ -384,7 +384,7 @@ def test_intel_me_is_not_applicable_on_an_amd_cpu(tmp_path, capsys):
     with _scan(tmp_path) as scan:
         checks.intel_me(scan)
     cap = capsys.readouterr()
-    assert "not applicable — this CPU is AuthenticAMD" in cap.out + cap.err
+    assert "not applicable: this CPU is AuthenticAMD" in cap.out + cap.err
     assert "MEI Device" not in cap.out + cap.err
     assert cap.err == ""                                  # not a warning
     assert [r["level"] for r in scan.records] == ["info"]

@@ -21,8 +21,10 @@ PENDING_FIX = "pending_fix"           # vulnerable, no fix released yet (the tel
 UNKNOWN = "unknown"                   # affected but the fix state can't be determined
 # The tracker group is still open ("Vulnerable", no fix recorded) but it names an affected
 # version OLDER than the installed one. It says nothing about the installed version either
-# way: the group may simply never have been closed, or the fix may not have landed. So it is
-# listed apart and never counted as pending. Measured 2026-12-02 on a Manjaro host: all 32
+# way: the group may simply never have been closed, or the fix may not have landed. arch-audit
+# treats every such group as affecting every installed version, and a pkgrel-only rebuild
+# (1.2.3-1 to 1.2.3-2) qualifies here with the code unchanged, so these are an open question,
+# never a clean result. They are listed apart from "pending" and always reported as a warning. Measured 2026-12-02 on a Manjaro host: all 32
 # "no fix released" rows had an installed version newer than the tracker's affected version
 # (pam 1.7.3 vs 1.7.0, grub 2:2.16-4 vs 2:2.06-5, openssl 4.1.0 vs 1.1.1.o).
 TRACKER_STALE = "tracker_stale"
