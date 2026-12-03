@@ -128,6 +128,62 @@ def _chipsec_unknown_platform(text: str) -> bool:
             or "may be incorrect" in low)
 
 
+# chipsec's own exit codes are bit flags (chipsec/testcase.py, ExitCode). 32 is EXCEPTION,
+# which chipsec_main returns when initialising the platform raised: the kernel driver
+# could not be opened, the platform is unsupported, or anything else went wrong early.
+_CHIPSEC_EXCEPTION = 32
+# What chipsec prints when the driver is the problem (chipsec 2.0.7, linuxhelper.init).
+_CHIPSEC_NO_DRIVER = "unable to open chipsec device"
+
+
+def _chipsec_module_kernels(scan) -> list[str]:
+    """Kernel releases that carry a ``chipsec`` module, from /lib/modules.
+
+    Only the directories a packaged or dkms/akmod build installs into are looked at.
+    Walking the whole tree of every installed kernel to find one file is thousands of
+    stats per kernel for no gain.
+    """
+    kernels = set()
+    for sub in ("updates/dkms", "updates", "extra", "extramodules"):
+        for ko in scan.glob(f"/lib/modules/*/{sub}/chipsec.ko*"):
+            kernels.add(ko.relative_to(scan.root).parts[2])    # lib/modules/<release>/…
+    return sorted(kernels)
+
+
+def _chipsec_start_failure(scan, text: str, rc: int) -> tuple[str, str] | None:
+    """``(status text, hint line)`` when the exit code and output say why chipsec could
+    not start, else None so the caller keeps its generic wording.
+
+    Measured 2026-12-03 on a host running kernel 7.3.4 whose chipsec dkms module was
+    built for 6.12 and 6.18 only: ``sys-audit`` printed "produced no readable results
+    (exit 32)", which names neither the cause nor the way out. Exit 32 is chipsec's
+    EXCEPTION code, and its own message for a missing driver is "Unable to open chipsec
+    device". The kernel facts below are read from /lib/modules, not guessed.
+    """
+    if rc != _CHIPSEC_EXCEPTION:
+        return None
+    driver = _CHIPSEC_NO_DRIVER in text.lower()
+    if not driver and _chipsec_unknown_platform(text):
+        return None          # the platform explanation in the caller says more
+    running = (scan.read("/proc/sys/kernel/osrelease") or "").strip()
+    built = _chipsec_module_kernels(scan)
+    if driver:
+        why = "chipsec's kernel driver could not be opened"
+    else:
+        why = "chipsec stopped during start-up (its exit code 32 is EXCEPTION)"
+    hint = ""
+    if built and running and running not in built:
+        why += f"; the running kernel {running} has no chipsec module"
+        hint = (f"chipsec modules exist for {', '.join(built)} — boot one of those, "
+                f"or build the module for {running} (`dkms status | grep chipsec`).")
+    elif not built:
+        hint = "no chipsec kernel module is installed for any kernel under /lib/modules."
+    elif driver:
+        hint = ("a chipsec module exists for this kernel, so run as root and load it: "
+                "`sudo modprobe chipsec`.")
+    return why, hint
+
+
 def firmware(scan) -> None:
     """chipsec's full default module set, reported by what it actually found.
 
@@ -174,6 +230,18 @@ def firmware(scan) -> None:
             summary = None
 
     if not isinstance(summary, dict):
+        start = _chipsec_start_failure(scan, text, rc)
+        if start is not None:
+            why, hint = start
+            scan.status("Chipsec", f"could not start (exit {rc}) — {why}; firmware was "
+                        "NOT audited", "error", blind=True)
+            if hint:
+                scan.dim(hint)
+            scan.output.not_checked("firmware audit (chipsec)",
+                                    f"chipsec could not start (exit {rc}) — {why}")
+            if scan.verbose:
+                scan.result(text)
+            return
         scan.status("Chipsec", f"produced no readable results (exit {rc}) — firmware "
                     "was NOT audited", "error", blind=True)
         scan.output.not_checked(
@@ -256,7 +324,33 @@ def fwupd(scan) -> None:
 
 
 # ---------------------------------------------------------------------------
+def _cpu_vendor(scan) -> str:
+    """``vendor_id`` from /proc/cpuinfo, or "" when it cannot be read.
+
+    x86 only: an arm64 machine has no ``vendor_id`` line at all, and that is a real
+    answer ("not an Intel CPU") only when the file itself was readable.
+    """
+    cpuinfo = scan.read("/proc/cpuinfo")
+    if not cpuinfo:
+        return ""
+    for line in cpuinfo.splitlines():
+        if line.startswith("vendor_id"):
+            return line.partition(":")[2].strip()
+    return "none"
+
+
 def intel_me(scan) -> None:
+    vendor = _cpu_vendor(scan)
+    if vendor and vendor != "GenuineIntel":
+        # Measured on a Ryzen board: the check warned "MEI Device: Not accessible (may
+        # need mei_me module)" and printed a download hint for a tool that does not
+        # apply, which reads as a finding on a machine that has no Intel ME to find.
+        # Said plainly, and kept as `info` so it is not counted as a warning. An AMD
+        # CPU's equivalent (the PSP) is not examined here, and the line says so.
+        what = "this is not an Intel CPU" if vendor == "none" else f"this CPU is {vendor}"
+        scan.status("Intel ME", f"not applicable — {what}, so it has no Intel Management "
+                    "Engine (AMD's PSP is not examined by this check)", "info")
+        return
     scan.sub("ME Version via MEI")
     if scan.exists("/dev/mei0") or scan.exists("/dev/mei"):
         scan.status("MEI Device", "Present", "ok")
@@ -346,9 +440,15 @@ def tpm(scan) -> None:
             scan.dim("No TPM information in DMI tables")
 
     tool = _find_tool(scan, "tpm-vuln-checker", "tpm-vuln-checker")
-    if tool is not None:
+    # The binary is also shipped as `tpm-vuln-checker-bin` (the Eclypsium agent package
+    # installs it at /usr/bin/tpm-vuln-checker-bin, a Go program whose `--help` lists the
+    # same `check` command), and a PATH install is not under any of the directories
+    # _find_tool searches. The report said "not found" on a host that had it.
+    cmd = [str(tool)] if tool is not None else next(
+        ([n] for n in ("tpm-vuln-checker", "tpm-vuln-checker-bin") if scan.which(n)), None)
+    if cmd is not None:
         scan.sub("TPM Vulnerability Check")
-        scan.result(scan.run_text([str(tool), "check"]))
+        scan.result(scan.run_text([*cmd, "check"]))
     else:
         scan.dim("tpm-vuln-checker not found.")
         scan.dim("Install from https://github.com/google/tpm-vuln-checker")
@@ -390,7 +490,15 @@ def storage(scan) -> None:
                                 "smartctl is not installed", "smartmontools")
         return
     scan.sub("Storage Devices")
-    for dev in _storage_devices(scan):
+    devices = _storage_devices(scan)
+    empty = [d for d in devices if _is_empty_device(scan, d)]
+    if empty:
+        # A card-reader slot with no card is a block device of 0 bytes, and smartctl
+        # answers it with its usage text ("Use smartctl -h to get a usage summary"),
+        # which printed as a warning that the device could not be queried. Skipped, but
+        # named, so a device that really is zero-sized is not silently dropped.
+        scan.dim("skipped (0 bytes, no media): " + ", ".join(str(d) for d in empty))
+    for dev in (d for d in devices if d not in empty):
         print()
         print(f"  {scan.output.B}{dev}{scan.output.NC}")
         info, rc = scan.run_text_rc(["smartctl", "-i", str(dev)])
@@ -416,6 +524,13 @@ def storage(scan) -> None:
                 if re.search(r"health|result", ln, re.I):
                     print(f"    {ln}")
                     break
+
+
+def _is_empty_device(scan, dev: Path) -> bool:
+    """Whether the kernel reports ``dev`` as 0 sectors. An unreadable size is not empty,
+    so a device that cannot be judged is still queried."""
+    size = scan.read(f"/sys/block/{dev.name}/size")
+    return size is not None and size.strip() == "0"
 
 
 def _storage_devices(scan) -> list[Path]:

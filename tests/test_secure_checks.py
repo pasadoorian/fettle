@@ -328,3 +328,121 @@ def test_chipsec_command_is_configured_not_guessed(tmp_path, capsys):
     assert "Chipsec: /usr/bin/chipsec_main" in out
     assert "1 run — 1 passed" in out
 
+
+
+# -- 2026-12 review: findings that were fettle's own mistakes -----------------
+def _kmod(root, release, *, sub="updates/dkms", name="chipsec.ko.zst"):
+    d = root / "lib/modules" / release / sub
+    d.mkdir(parents=True)
+    (d / name).write_text("")
+
+
+def test_chipsec_exit_32_names_the_driver_and_the_kernels_that_have_it(tmp_path, capsys):
+    """Measured on a host running 7.3.4 whose dkms module was built for 6.12 and 6.18:
+    the report said "produced no readable results (exit 32)" and nothing else."""
+    (tmp_path / "proc/sys/kernel").mkdir(parents=True)
+    (tmp_path / "proc/sys/kernel/osrelease").write_text("7.3.4-3-MANJARO\n")
+    _kmod(tmp_path, "6.12.117-1-MANJARO")
+    _kmod(tmp_path, "6.18.63-3-MANJARO")
+    out = _chipsec(tmp_path, capsys, write_json=False, rc=32,
+                   stdout="ERROR: Unable to open chipsec device. Did you run as root/sudo "
+                          "and load the driver?\n [Errno 2] No such file or directory\n")
+    assert "could not start (exit 32)" in out and "kernel driver could not be opened" in out
+    assert "running kernel 7.3.4-3-MANJARO has no chipsec module" in out
+    assert "6.12.117-1-MANJARO, 6.18.63-3-MANJARO" in out
+    assert "NOT audited" in out
+
+
+def test_chipsec_exit_32_is_still_blind_not_a_finding(tmp_path, capsys):
+    with patch("fettle.command.run") as run, patch("fettle.command.which", return_value=False), \
+            patch("os.geteuid", return_value=0):
+        run.return_value = command.Proc(32, "Unable to open chipsec device", "")
+        from fettle.config import Config
+        cfg = Config()
+        cfg.secure = {"chipsec_cmd": ["/usr/bin/chipsec_main"]}
+        scan = Scan(output=Output(color=False), root=tmp_path, config=cfg)
+        checks.firmware(scan)
+    rec = [r for r in scan.records if r["label"] == "Chipsec" and r["level"] == "error"]
+    assert rec and rec[0]["blind"] is True
+
+
+def test_chipsec_exit_32_without_any_module_says_so(tmp_path, capsys):
+    out = _chipsec(tmp_path, capsys, write_json=False, rc=32,
+                   stdout="Unable to open chipsec device")
+    assert "no chipsec kernel module is installed" in out
+
+
+def test_chipsec_exit_32_on_an_unsupported_platform_keeps_the_platform_message(tmp_path, capsys):
+    out = _chipsec(tmp_path, capsys, write_json=False, rc=32, stdout=_UNKNOWN)
+    assert "could not start" not in out
+    assert "produced no readable results (exit 32)" in out
+
+
+def test_intel_me_is_not_applicable_on_an_amd_cpu(tmp_path, capsys):
+    (tmp_path / "proc").mkdir()
+    (tmp_path / "proc/cpuinfo").write_text("processor\t: 0\nvendor_id\t: AuthenticAMD\n")
+    with _scan(tmp_path) as scan:
+        checks.intel_me(scan)
+    cap = capsys.readouterr()
+    assert "not applicable — this CPU is AuthenticAMD" in cap.out + cap.err
+    assert "MEI Device" not in cap.out + cap.err
+    assert cap.err == ""                                  # not a warning
+    assert [r["level"] for r in scan.records] == ["info"]
+
+
+def test_intel_me_still_runs_on_intel_and_when_the_cpu_cannot_be_read(tmp_path, capsys):
+    (tmp_path / "proc").mkdir()
+    (tmp_path / "proc/cpuinfo").write_text("vendor_id\t: GenuineIntel\n")
+    with _scan(tmp_path) as scan:
+        checks.intel_me(scan)
+    assert "MEI Device: Not accessible" in capsys.readouterr().err
+    with _scan(tmp_path / "nowhere") as scan:             # no /proc/cpuinfo at all
+        checks.intel_me(scan)
+    assert "MEI Device: Not accessible" in capsys.readouterr().err
+
+
+def test_tpm_checker_is_found_under_its_bin_name(tmp_path, capsys):
+    (tmp_path / "dev").mkdir()
+    responses = {("tpm-vuln-checker-bin", "check"): "No vulnerabilities found\n"}
+    with _scan(tmp_path, tools={"tpm-vuln-checker-bin"}, responses=responses) as scan:
+        checks.tpm(scan)
+    out = capsys.readouterr().out
+    assert "No vulnerabilities found" in out and "tpm-vuln-checker not found" not in out
+
+
+def test_tpm_checker_absent_still_says_so(tmp_path, capsys):
+    (tmp_path / "dev").mkdir()
+    with _scan(tmp_path) as scan:
+        checks.tpm(scan)
+    assert "tpm-vuln-checker not found" in capsys.readouterr().out
+
+
+def test_storage_skips_zero_byte_readers_but_names_them(tmp_path, capsys):
+    """An empty card-reader slot is a 0-sector block device; smartctl answered it with its
+    usage text and the report called that "could NOT be queried"."""
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    for n in ("sda", "sdc"):
+        (dev / n).write_text("")
+    for n, size in (("sda", "976773168"), ("sdc", "0")):
+        (tmp_path / "sys/block" / n).mkdir(parents=True)
+        (tmp_path / "sys/block" / n / "size").write_text(size + "\n")
+    smart = "Device Model:     Samsung SSD 990\nFirmware Version: 4B2QJXD7\nSerial Number: S6\n"
+    responses = {("smartctl", "-i", str(dev / "sda")): smart,
+                 ("smartctl", "-i", str(dev / "sdc")): ("Use smartctl -h to get a usage summary", 1)}
+    with _scan(tmp_path, tools={"smartctl"}, responses=responses) as scan:
+        checks.storage(scan)
+    cap = capsys.readouterr()
+    assert "could NOT be queried" not in cap.out + cap.err
+    assert f"skipped (0 bytes, no media): {dev / 'sdc'}" in cap.out
+    assert "Model: Samsung SSD 990" in cap.out
+
+
+def test_storage_still_queries_a_device_whose_size_cannot_be_read(tmp_path, capsys):
+    dev = tmp_path / "dev"
+    dev.mkdir()
+    (dev / "sdb").write_text("")
+    responses = {("smartctl", "-i", str(dev / "sdb")): ("Use smartctl -h", 1)}
+    with _scan(tmp_path, tools={"smartctl"}, responses=responses) as scan:
+        checks.storage(scan)
+    assert "could NOT be queried" in capsys.readouterr().err

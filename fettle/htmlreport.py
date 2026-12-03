@@ -688,6 +688,9 @@ def _render_advisories(data: dict) -> str:
         ver = _esc(str(f.get("installed_version", "")))
         fx = f.get("fixed_version")
         ver += f" &rarr; {_esc(str(fx))}" if fx else ""
+        if f.get("status") == "tracker_stale" and f.get("affected_version"):
+            ver += (f' <span class=muted>(tracker: affected '
+                    f'{_esc(str(f["affected_version"]))}, no fix recorded)</span>')
         cves = ", ".join(_advisory_link(c) for c in (f.get("cves") or []))
         link = _ext_link(str(f.get("url", "")), str(f.get("group_id") or "details"))
         pkg = (f'<span class=muted>{_esc(str(f.get("source", "")))}/</span>'
@@ -716,11 +719,24 @@ def _render_advisories(data: dict) -> str:
                 f'{"".join(_row(f, envs) for f, envs in rows)}</table>')
 
     pending = [f for f in findings if f.get("status") == "pending_fix"]
-    fixable = [f for f in findings if f.get("status") != "pending_fix"]
+    stale = [f for f in findings if f.get("status") == "tracker_stale"]
+    fixable = [f for f in findings
+               if f.get("status") not in ("pending_fix", "tracker_stale")]
     out = ['<p><strong>Pending fixes</strong> '
            '<span class=muted>(vulnerable, no fix released yet)</span></p>', _table(pending),
            '<p><strong>Fix available</strong> '
            '<span class=muted>(installed trails a security fix)</span></p>', _table(fixable)]
+    if stale:
+        out += ['<p><strong>Tracker entries older than the installed version</strong> '
+                '<span class=muted>(open group, no fix recorded, not counted as pending)'
+                '</span></p>', _table(stale)]
+    dead = data.get("dead_user_sites") or []
+    if dead:
+        out.append('<p class=muted>Python user-site directories with no interpreter installed '
+                   '&mdash; <strong>not scanned</strong>, nothing can import them: '
+                   + ", ".join(f'<code>{_esc(str(d.get("path")))}</code> '
+                               f'({_esc(str(d.get("packages")))} packages)' for d in dead)
+                   + '.</p>')
     for src, unc in (data.get("uncovered") or {}).items():
         if unc:
             # These are the AUR/foreign ones, by definition -- the tracker covers the

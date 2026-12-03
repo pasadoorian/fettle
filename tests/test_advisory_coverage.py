@@ -1,5 +1,6 @@
 """Incomplete upstream data cannot acquire a current/clean cache stamp."""
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -64,7 +65,9 @@ def test_language_roots_and_user_site_follow_invoker(tmp_path, monkeypatch):
     sp = env / "lib/python3.11/site-packages"
     sp.mkdir(parents=True)
     (env / "pyvenv.cfg").touch()
-    user = home / ".local/lib/python3.12/site-packages"
+    # the running interpreter's version always counts as installed, so this directory is
+    # live on every host that runs the suite (a hard-coded 3.12 is absent on 3.14 CI)
+    user = home / f".local/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
     user.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path / "root"))
     ctx = SimpleNamespace(user_home=home, config=Config())
@@ -83,3 +86,42 @@ def test_osv_record_matching_uses_package_name():
         {"package": {"ecosystem": "PyPI", "name": "other"}, "ranges": [{"events": [{"fixed": "9"}]}]},
         {"package": {"ecosystem": "PyPI", "name": "target"}, "ranges": []}]}
     assert osv.classify(rec, "PyPI", "1", "target") == ("pending", None)
+
+
+def test_user_site_without_an_interpreter_is_reported_not_scanned(tmp_path, monkeypatch):
+    """~/.local/lib/pythonX.Y for a removed interpreter: nothing can import it."""
+    home = tmp_path / "invoker"
+    live = home / f".local/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    dead = home / ".local/lib/python2.7/site-packages"
+    for sp, pkg in ((live, "requests-2.0.dist-info"), (dead, "urllib3-1.0.dist-info"),
+                    (dead, "six-1.0.dist-info")):
+        (sp / pkg).mkdir(parents=True)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    ctx = SimpleNamespace(user_home=home, config=Config())
+    src = OsvLanguageSource()
+    assert {p for _, p in src._environments(ctx)} == {live}
+    assert src.dead_user_sites(ctx) == [(str(dead.parent), 2)]
+
+
+def test_user_site_interpreter_found_on_path_or_under_uv_stays_scanned(tmp_path, monkeypatch):
+    home = tmp_path / "invoker"
+    path_py = home / ".local/lib/python2.6/site-packages"
+    uv_py = home / ".local/lib/python2.5/site-packages"
+    odd = home / ".local/lib/pythonx/site-packages"          # not pythonX.Y: cannot judge
+    for sp in (path_py, uv_py, odd):
+        sp.mkdir(parents=True)
+    (home / ".local/share/uv/python/cpython-2.5.9-linux-x86_64").mkdir(parents=True)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/x" if name == "python2.6" else None)
+    ctx = SimpleNamespace(user_home=home, config=Config())
+    src = OsvLanguageSource()
+    assert {p for _, p in src._environments(ctx)} >= {path_py, uv_py, odd}
+    assert src.dead_user_sites(ctx) == []
+
+
+def test_render_names_dead_user_sites_as_not_scanned():
+    from fettle.advisories import check
+    lines, data = check._render([], {}, False, ["osv"],
+                                dead_dirs=[("/home/u/.local/lib/python3.10", 29)])
+    text = "\n".join(lines)
+    assert "NOT scanned" in text and "/home/u/.local/lib/python3.10  (29 installed" in text
+    assert data["dead_user_sites"] == [{"path": "/home/u/.local/lib/python3.10", "packages": 29}]

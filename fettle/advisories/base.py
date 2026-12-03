@@ -19,6 +19,13 @@ _SEVERITY_RANK = {"Critical": 4, "High": 3, "Medium": 2, "Low": 1, "Unknown": 0}
 FIXED_AVAILABLE = "fixed_available"   # a fix exists in a version newer than installed
 PENDING_FIX = "pending_fix"           # vulnerable, no fix released yet (the tell)
 UNKNOWN = "unknown"                   # affected but the fix state can't be determined
+# The tracker group is still open ("Vulnerable", no fix recorded) but it names an affected
+# version OLDER than the installed one. It says nothing about the installed version either
+# way: the group may simply never have been closed, or the fix may not have landed. So it is
+# listed apart and never counted as pending. Measured 2026-12-02 on a Manjaro host: all 32
+# "no fix released" rows had an installed version newer than the tracker's affected version
+# (pam 1.7.3 vs 1.7.0, grub 2:2.16-4 vs 2:2.06-5, openssl 4.1.0 vs 1.1.1.o).
+TRACKER_STALE = "tracker_stale"
 
 
 def severity_rank(sev: str) -> int:
@@ -47,6 +54,9 @@ class AdvisoryFinding:
     # providers. Without it the report cannot tell a Python `certifi` from a node one,
     # so it cannot link either anywhere precise.
     ecosystem: str = ""
+    # The version the tracker says is affected. Only kept for TRACKER_STALE rows, where it
+    # is the whole explanation of why the row is not reported as pending.
+    affected_version: str = ""
 
 
 def advisory_to_dict(f: AdvisoryFinding) -> dict:
@@ -58,7 +68,7 @@ def advisory_to_dict(f: AdvisoryFinding) -> dict:
         "fixed_version": f.fixed_version, "group_id": f.group_id,
         "advisory_id": f.advisory_id, "distro_class": f.distro_class, "url": f.url,
         "cvss": f.cvss, "environment": f.environment,
-        "ecosystem": f.ecosystem,
+        "ecosystem": f.ecosystem, "affected_version": f.affected_version,
     }
 
 

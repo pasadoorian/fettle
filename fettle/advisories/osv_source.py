@@ -23,6 +23,8 @@ import json
 import hashlib
 import os
 import re
+import shutil
+import sys
 from pathlib import Path
 
 from . import base, db, osv
@@ -218,6 +220,61 @@ class OsvLanguageSource(base.AdvisoryProvider):
     def _home(self, ctx) -> Path:
         return Path(getattr(ctx, "user_home", None) or Path.home())
 
+    @staticmethod
+    def _interpreter_present(home: Path, version: str) -> bool:
+        """Whether a ``python<version>`` still exists to import from that user-site dir.
+
+        The running interpreter always counts (a frozen binary may not have it on PATH).
+        Otherwise PATH, then the per-user managers that install interpreters under the
+        home directory. Measured 2026-12-02: ``~/.local/lib/python3.10`` and ``python3.11``
+        held 38 installed distributions and produced 71 findings (3 Critical, 45 High)
+        against 8 of them, on a host whose only interpreter is 3.14. Nothing can import
+        those packages, so upgrading them fixes nothing.
+        """
+        if version == f"{sys.version_info.major}.{sys.version_info.minor}":
+            return True
+        if shutil.which(f"python{version}"):
+            return True
+        return any(any(home.glob(pat)) for pat in (
+            f".local/share/uv/python/cpython-{version}.*",
+            f".pyenv/versions/{version}*", f".asdf/installs/python/{version}*"))
+
+    def _user_sites(self, ctx) -> list[tuple[Path, bool]]:
+        """``(user site-packages dir, its interpreter still exists)``."""
+        home = self._home(ctx)
+        out: list[tuple[Path, bool]] = []
+        try:
+            import site
+            users = list((home / ".local/lib").glob("python*/site-packages"))
+            user = Path(site.getusersitepackages())
+            if user.is_relative_to(home):
+                users.append(user)
+            for user in sorted(set(users)):
+                if user.is_dir() and not _under_system_prefix(user):
+                    m = re.fullmatch(r"python(\d+\.\d+)", user.parent.name)
+                    # a directory whose name is not pythonX.Y cannot be judged, so it
+                    # stays in the scan rather than being dropped on a guess
+                    alive = not m or self._interpreter_present(home, m.group(1))
+                    out.append((user, alive))
+        except Exception:                        # site is absent in some embeddings
+            pass
+        return out
+
+    def dead_user_sites(self, ctx) -> list[tuple[str, int]]:
+        """``(directory, installed package count)`` for user-site dirs with no interpreter.
+
+        Reported as one line each instead of as findings: the right action is to delete
+        the directory, not to upgrade 34 packages nothing can load."""
+        out = []
+        for sp, alive in self._user_sites(ctx):
+            if not alive:
+                try:
+                    n = len(list(sp.glob("*.dist-info"))) + len(list(sp.glob("*.egg-info")))
+                except OSError:
+                    n = 0
+                out.append((str(sp.parent), n))
+        return out
+
     def _environments(self, ctx) -> list[tuple[str, Path]]:
         """``(environment path, site-packages dir)`` for every unmanaged environment.
 
@@ -232,18 +289,9 @@ class OsvLanguageSource(base.AdvisoryProvider):
         home = self._home(ctx)
 
         # pip install --user — unmanaged by definition (skipped if it is somehow
-        # a system path, e.g. running as root with a /usr user-base).
-        try:
-            import site
-            users = list((home / ".local/lib").glob("python*/site-packages"))
-            user = Path(site.getusersitepackages())
-            if user.is_relative_to(home):
-                users.append(user)
-            for user in sorted(set(users)):
-                if user.is_dir() and not _under_system_prefix(user):
-                    out.append((str(user), user))
-        except Exception:                        # site is absent in some embeddings
-            pass
+        # a system path, e.g. running as root with a /usr user-base). A directory whose
+        # interpreter is gone is left out here and reported by dead_user_sites().
+        out += [(str(sp), sp) for sp, alive in self._user_sites(ctx) if alive]
 
         # uv tools / pipx apps (one environment per installed application) and
         # project venvs under the configured roots. Labels are assigned across the
