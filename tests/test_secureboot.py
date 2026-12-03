@@ -193,3 +193,51 @@ def test_firmware_without_secure_boot_is_an_answer_not_a_failure(capsys):
     )
     assert "not supported by this firmware" in out
     assert "UNKNOWN" not in out
+
+
+# -- 2026-12 review ------------------------------------------------------------
+def test_disabled_secure_boot_with_no_microsoft_certs_collapses_to_one_line(capsys):
+    """Measured: Secure Boot off and neither store holding a Microsoft certificate gave
+    seven "Not present" rows, four of them warnings, plus a migration line."""
+    out = _run(tools={"mokutil"},
+               cmd_out={("mokutil", "--sb-state"): "SecureBoot disabled",
+                        ("mokutil", "--kek"): "no certificates here\n",
+                        ("mokutil", "--db"): "no certificates here\n"},
+               capsys=capsys)
+    assert "Secure Boot: Disabled" in out                     # the one real warning stays
+    assert "Certificate Expiration (2026): not applicable" in out
+    assert "KEK CA 2023" not in out and "Migration Status" not in out
+
+
+def test_disabled_secure_boot_with_a_certificate_present_is_still_reported_row_by_row(capsys):
+    out = _run(tools={"mokutil"},
+               cmd_out={("mokutil", "--sb-state"): "SecureBoot disabled",
+                        ("mokutil", "--kek"): "Microsoft Corporation KEK CA 2011\n",
+                        ("mokutil", "--db"): "nothing\n"},
+               capsys=capsys)
+    assert "not applicable" not in out
+    assert "KEK CA 2011 (KEK): Present" in out
+    assert "KEK CA 2023 (KEK): Not present" in out
+
+
+def test_enabled_secure_boot_with_no_certs_is_not_collapsed(capsys):
+    """Only the disabled case is collapsed: an enforcing firmware with none of the 2023
+    certificates is the migration problem the check exists to find."""
+    out = _run(tools={"mokutil"},
+               cmd_out={("mokutil", "--sb-state"): "SecureBoot enabled",
+                        ("mokutil", "--kek"): "x\n", ("mokutil", "--db"): "x\n"},
+               capsys=capsys)
+    assert "not applicable" not in out
+    assert "KEK CA 2023 (KEK): Not present" in out
+
+
+def test_a_microsoft_certificate_this_list_does_not_name_stops_the_collapse(capsys):
+    """The collapsed line says no Microsoft certificate is present. A subject the seven
+    names miss (the 2023 KEK is reported as "KEK 2K CA 2023") must keep the rows."""
+    out = _run(tools={"mokutil"},
+               cmd_out={("mokutil", "--sb-state"): "SecureBoot disabled",
+                        ("mokutil", "--kek"): "Microsoft Corporation KEK 2K CA 2023\n",
+                        ("mokutil", "--db"): "nothing\n"},
+               capsys=capsys)
+    assert "not applicable" not in out
+    assert "KEK CA 2023 (KEK): Present" in out

@@ -579,3 +579,135 @@ def test_v2_retries_root_only_files_as_root():
     assert ("/usr/sbin/secret", None) in calls, "root retry never happened"
     assert ("/usr/bin/ls", None) not in calls, "readable file retried needlessly"
     assert {e["name"] for e in entries} == {"/usr/bin/ls", "/usr/sbin/secret"}
+
+
+# -- correction 5: Go programs are not held to canary or FORTIFY -------------
+def _elf64(path, sections, *, shoff_override=None):
+    """A minimal little-endian ELF64 whose only content is a section table naming
+    ``sections``. Enough for the section-name reader and nothing else."""
+    import struct
+    names = b"\0" + b"".join(s.encode() + b"\0" for s in sections) + b".shstrtab\0"
+    offs, pos = {}, 1
+    for s in sections:
+        offs[s] = pos
+        pos += len(s) + 1
+    shstr_name = pos
+    body_off = 64
+    shoff = body_off + len(names)
+    shoff += (-shoff) % 8
+    nsec = len(sections) + 2                                   # null + sections + shstrtab
+    hdr = bytearray(64)
+    hdr[:4] = b"\x7fELF"
+    hdr[4], hdr[5], hdr[6] = 2, 1, 1
+    struct.pack_into("<Q", hdr, 0x28, shoff if shoff_override is None else shoff_override)
+    struct.pack_into("<HHH", hdr, 0x3A, 64, nsec, nsec - 1)
+    table = bytearray(64)                                      # section 0, all zero
+    for s in sections:
+        table += struct.pack("<IIQQQQIIQQ", offs[s], 1, 0, 0, 0, 0, 0, 0, 1, 0)
+    table += struct.pack("<IIQQQQIIQQ", shstr_name, 3, 0, 0, body_off, len(names), 0, 0, 1, 0)
+    blob = bytes(hdr) + names
+    blob += b"\0" * (shoff - len(blob)) + bytes(table)
+    Path(path).write_bytes(blob)
+
+
+# A dynamically linked Go program as checksec reports it: not "N/A" for fortify (so
+# correction 2 does not catch it), but no canary and nothing fortifyable by construction.
+def _go_entry(path, **over):
+    kw = dict(relro="Full RELRO", pie="PIE Enabled", canary="No Canary Found",
+              fortify_source="No", fortifyable="3", fortified="0", cfi="SHSTK & IBT",
+              nx="NX enabled", rpath="No RPATH", runpath="No RUNPATH")
+    kw.update(over)
+    return {"name": str(path), "checks": _checks(**kw)}
+
+
+def test_a_dynamic_go_program_is_not_held_to_canary_or_fortify(tmp_path):
+    exe = tmp_path / "shuffledns"
+    _elf64(exe, [".text", ".go.buildinfo", ".note.go.buildid"])
+    devs, stats = engine.evaluate([_go_entry(exe)], ARCH_BASE)
+    assert devs == []
+    assert stats["go"] == 1 and stats["analyzed"] == 1
+
+
+def test_a_go_program_still_fails_the_checks_go_can_meet(tmp_path):
+    exe = tmp_path / "dnsx"
+    _elf64(exe, [".go.buildinfo"])
+    devs, stats = engine.evaluate([_go_entry(exe, relro="Partial RELRO", nx="NX disabled")],
+                                  ARCH_BASE)
+    assert sorted(d.check for d in devs) == ["nx", "relro"]
+    assert stats["go"] == 1
+
+
+def test_a_c_program_with_no_canary_is_still_reported(tmp_path):
+    exe = tmp_path / "cprog"
+    _elf64(exe, [".text", ".rodata"])
+    devs, stats = engine.evaluate([_go_entry(exe)], ARCH_BASE)
+    assert sorted(d.check for d in devs) == ["canary", "fortify_source"]
+    assert stats["go"] == 0
+
+
+def test_a_file_that_cannot_be_read_stays_a_finding(tmp_path):
+    """Not being able to tell is not a reason to hide a deviation."""
+    devs, stats = engine.evaluate([_go_entry(tmp_path / "gone")], ARCH_BASE)
+    assert sorted(d.check for d in devs) == ["canary", "fortify_source"]
+    assert stats["go"] == 0
+
+
+def test_is_go_binary_survives_malformed_elf(tmp_path):
+    bad = tmp_path / "bad"
+    _elf64(bad, [".go.buildinfo"], shoff_override=10**9)       # section table off the end
+    assert engine.is_go_binary(str(bad)) is False
+    short = tmp_path / "short"
+    short.write_bytes(b"\x7fELF\x02\x01")
+    assert engine.is_go_binary(str(short)) is False
+    text = tmp_path / "text"
+    text.write_text("a script that mentions .go.buildinfo in a comment\n")
+    assert engine.is_go_binary(str(text)) is False
+
+
+def test_a_huge_section_table_in_a_small_file_is_refused_before_it_is_read(tmp_path):
+    """shentsize = shnum = 65535 asked for about 4 GB and could raise MemoryError."""
+    import struct
+    hdr = bytearray(64)
+    hdr[:4] = b"\x7fELF"
+    hdr[4], hdr[5] = 2, 1
+    struct.pack_into("<Q", hdr, 0x28, 64)
+    struct.pack_into("<HHH", hdr, 0x3A, 65535, 65535, 1)
+    f = tmp_path / "crafted"
+    f.write_bytes(bytes(hdr) + b"\0" * 64)
+    real_open = open
+    sizes = []
+
+    class _Watch:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def read(self, n=-1):
+            sizes.append(n)
+            return self._fh.read(n)
+
+        def __getattr__(self, k):
+            return getattr(self._fh, k)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._fh.close()
+
+    import builtins
+    from unittest.mock import patch
+    with patch.object(builtins, "open", lambda *a, **k: _Watch(real_open(*a, **k))):
+        assert engine.is_go_binary(str(f)) is False
+    assert max(sizes) <= 64
+
+
+def test_the_go_count_reaches_the_report_and_the_json():
+    from fettle.hardening import report
+    scan = {"analyzed": 10, "static": 1, "unreadable": 0, "go": 4, "total": 11}
+    base = ARCH_BASE
+    text = "\n".join(report.render([], {"input": 0, "kept": 0, "excluded_check": 0,
+                                        "excluded_package": 0, "excluded_path": 0},
+                                   base, scan))
+    assert "4 Go program(s) not assessed for canary/FORTIFY" in text
+    data = report.to_dict([], {}, base, scan)
+    assert data["scan"]["go"] == 4

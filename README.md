@@ -171,7 +171,7 @@ Arch and Debian do offer removal, because pacman and apt do not.
 ³ Not in the default set — it needs root, and a compromise finding is not something
 to meet in a routine maintenance run. It **is** swept by `--everything`, where it runs
 last: an update removes a vulnerable package and does not remove an implant.
-² The binary axis needs `checksec`; its absence does not prevent the other nine axes
+² The binary axis needs `checksec`; its absence does not prevent the other eleven axes
 from running. Availability varies by distro and enabled repositories. Both checksec
 generations are handled: 3.x (Arch) and 2.x (Fedora, Debian, Ubuntu), which share no
 command line.
@@ -475,7 +475,7 @@ The full manual is in the
 |---|---|
 | [Maintenance actions](https://github.com/pasadoorian/fettle/wiki/Maintenance-actions) | Reading fettle's output, the full action table per distro family, what each action actually runs, `--everything`, and previewing an upgrade |
 | [Package supply-chain](https://github.com/pasadoorian/fettle/wiki/Package-supply-chain) | `pkg-audit`, `pkg-integrity`, `aur-audit`, `aur-precheck` — provenance, IoC feeds, and the pre-upgrade gate |
-| [System hardening audit](https://github.com/pasadoorian/fettle/wiki/System-hardening-audit) | `-H` and its ten axes, what each one can and can't see, and how to tune or disable them |
+| [System hardening audit](https://github.com/pasadoorian/fettle/wiki/System-hardening-audit) | `-H` and its twelve axes, what each one can and can't see, and how to tune or disable them |
 | [System supply-chain](https://github.com/pasadoorian/fettle/wiki/System-supply-chain) | `sys-audit` — Secure Boot, TPM, microcode, SPI/BIOS, storage firmware; local and remote |
 | [Security advisories](https://github.com/pasadoorian/fettle/wiki/Security-advisories) | `advisory-check` — distro CVE feeds, OSV for language dependencies, cache coverage and the pre-update gate |
 | [Remote maintenance](https://github.com/pasadoorian/fettle/wiki/Remote-maintenance) | `fettle remote`, host groups, and how fettle gets itself onto a host that doesn't have it |

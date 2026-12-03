@@ -58,27 +58,35 @@ class ArchAdvisorySource(base.AdvisoryProvider):
         if not installed:
             return []
         out: list[base.AdvisoryFinding] = []
-        for (group_id, pkg, status, severity, _affected, fixed, cves_json,
+        for (group_id, pkg, status, severity, affected, fixed, cves_json,
              advisory_id, url, dclass, cvss, _eco) in db.all_rows(conn, self.source):
             iv = installed.get(pkg)
             if iv is None:
                 continue
-            norm, fx = self._classify(iv, status, fixed)
+            norm, fx = self._classify(iv, status, fixed, affected)
             if norm is None:                       # patched / not affected -> skip
                 continue
             out.append(base.AdvisoryFinding(
                 source=self.source, package=pkg, installed_version=iv, status=norm,
                 severity=severity, cves=json.loads(cves_json) if cves_json else [],
                 fixed_version=fx, group_id=group_id, advisory_id=advisory_id,
-                distro_class=dclass, url=url, cvss=cvss))
+                distro_class=dclass, url=url, cvss=cvss,
+                affected_version=(affected or "") if norm == base.TRACKER_STALE else ""))
         return out
 
-    def _classify(self, installed: str, status: str, fixed):
+    def _classify(self, installed: str, status: str, fixed, affected: str = ""):
         """(normalized_status, fixed_version) for an installed version, or
         (None, None) to skip (patched or not affected)."""
         if status == "Not affected":
             return None, None
         if status == "Vulnerable":                 # no fix released yet -> the tell
+            # An open group names the version it was opened against. When the installed
+            # version is newer than that, the group tells us nothing about it, and
+            # calling it "no fix released" sent 32 rows to the top of a report on a host
+            # that was fully upgraded. `vercmp` failing (None) keeps the old answer: when
+            # the comparison cannot be made, the row stays a pending finding.
+            if affected and (self._vercmp(installed, affected) or 0) > 0:
+                return base.TRACKER_STALE, None
             return base.PENDING_FIX, None
         if status in ("Fixed", "Testing") and fixed:
             cmp = self._vercmp(installed, fixed)

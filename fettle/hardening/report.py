@@ -174,7 +174,7 @@ def to_dict(reports, filt_stats, baseline, scan_stats) -> dict:
             "criteria": {k: list(v) for k, v in baseline.criteria.items()},
         },
         "scan": {k: scan_stats.get(k, 0)
-                 for k in ("total", "analyzed", "static", "unreadable")},
+                 for k in ("total", "analyzed", "static", "unreadable", "go")},
         "excluded": {k: filt_stats.get(k, 0)
                      for k in ("excluded_check", "excluded_package", "excluded_path")},
         "band_tally": {b: tally.get(b, 0) for b in BAND_ORDER},
@@ -258,7 +258,9 @@ def render(reports, stats, baseline, scan_stats) -> list[str]:
     lines.append("")
     lines.append(f"scanned {scan_stats.get('analyzed', 0)} ELF binaries "
                  f"({scan_stats.get('static', 0)} static skipped, "
-                 f"{scan_stats.get('unreadable', 0)} unreadable)")
+                 f"{scan_stats.get('unreadable', 0)} unreadable"
+                 + (f", {scan_stats['go']} Go program(s) not assessed for canary/FORTIFY"
+                    if scan_stats.get("go") else "") + ")")
     dropped = (stats["excluded_check"] + stats["excluded_package"]
                + stats["excluded_path"])
     if dropped:

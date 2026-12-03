@@ -21,6 +21,9 @@ selinux      what mode is SELinux in, and does the machine agree with itself?
 auditing     will a change to the startup locations leave any record at all?
              (experimental in 1.20.0: measured on six hosts, not yet through a
              hand-run QA pass)
+containers   do running containers publish on every interface, and is a writable
+             layer holding a disk's worth of data?
+storage      if a software RAID array loses a disk, will anything tell you?
 ===========  ===============================================================
 
 The contract every axis keeps, and the reason this module exists at all:
@@ -128,7 +131,7 @@ class AxisResult:
 # above describes the design; listing an unbuilt axis here would make `run_all` report
 # it as blind on every host, which is a louder lie than not mentioning it.
 AXIS_NAMES = ("filesystem", "services", "kernel", "ssh", "firewall", "certs",
-              "apparmor", "selinux", "auditing")
+              "apparmor", "selinux", "auditing", "containers", "storage")
 
 # The binary axis predates this module and still lives in engine/report/score. It is
 # named here so `disable_axes = ["binary"]` works and so the help can list one set.

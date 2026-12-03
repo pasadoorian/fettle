@@ -688,6 +688,9 @@ def _render_advisories(data: dict) -> str:
         ver = _esc(str(f.get("installed_version", "")))
         fx = f.get("fixed_version")
         ver += f" &rarr; {_esc(str(fx))}" if fx else ""
+        if f.get("status") == "tracker_stale" and f.get("affected_version"):
+            ver += (f' <span class=muted>(tracker: affected '
+                    f'{_esc(str(f["affected_version"]))}, no fix recorded)</span>')
         cves = ", ".join(_advisory_link(c) for c in (f.get("cves") or []))
         link = _ext_link(str(f.get("url", "")), str(f.get("group_id") or "details"))
         pkg = (f'<span class=muted>{_esc(str(f.get("source", "")))}/</span>'
@@ -716,11 +719,24 @@ def _render_advisories(data: dict) -> str:
                 f'{"".join(_row(f, envs) for f, envs in rows)}</table>')
 
     pending = [f for f in findings if f.get("status") == "pending_fix"]
-    fixable = [f for f in findings if f.get("status") != "pending_fix"]
+    stale = [f for f in findings if f.get("status") == "tracker_stale"]
+    fixable = [f for f in findings
+               if f.get("status") not in ("pending_fix", "tracker_stale")]
     out = ['<p><strong>Pending fixes</strong> '
            '<span class=muted>(vulnerable, no fix released yet)</span></p>', _table(pending),
            '<p><strong>Fix available</strong> '
            '<span class=muted>(installed trails a security fix)</span></p>', _table(fixable)]
+    if stale:
+        out += ['<p><strong>Open tracker entries naming an older version</strong> '
+                '<span class=muted>(no fix recorded, so whether the installed version is '
+                'affected is not known)</span></p>', _table(stale)]
+    dead = data.get("dead_user_sites") or []
+    if dead:
+        out.append('<p class=muted>Python user-site directories with no interpreter installed '
+                   '&mdash; <strong>not scanned</strong>, nothing can import them: '
+                   + ", ".join(f'<code>{_esc(str(d.get("path")))}</code> '
+                               f'({_esc(str(d.get("packages")))} packages)' for d in dead)
+                   + '.</p>')
     for src, unc in (data.get("uncovered") or {}).items():
         if unc:
             # These are the AUR/foreign ones, by definition -- the tracker covers the
@@ -809,7 +825,8 @@ def _is_empty(entry: dict) -> bool:
         # packages it cannot see at all. A host with no tracked CVEs and 77 untracked
         # packages was rendering as nothing to report.
         return not (data.get("findings") or any((data.get("uncovered") or {}).values())
-                    or (data.get("coverage") or {}).get("degraded"))
+                    or (data.get("coverage") or {}).get("degraded")
+                    or data.get("dead_user_sites"))
     return False                                    # upgrade-check / unknown: keep
 
 
@@ -1023,7 +1040,20 @@ def _host_problems(host: dict, *, stale_days: int, now=None) -> list[tuple[int, 
         data = e.get("data") or {}
         if tool in ("pkg-audit", "advisory-check"):
             tally: dict[str, int] = {}
-            for f in data.get("findings") or []:
+            rows = data.get("findings") or []
+            if tool == "advisory-check":
+                # Open tracker entries for older versions are counted apart, as the CLI
+                # does: not "a known CVE", and not nothing either.
+                stale = sum(1 for f in rows if f.get("status") == "tracker_stale")
+                rows = [f for f in rows if f.get("status") != "tracker_stale"]
+                if stale:
+                    out.append((2, f"{stale} open tracker entr{'y' if stale == 1 else 'ies'} "
+                                   "for older versions, fix not recorded"))
+                dead = data.get("dead_user_sites") or []
+                if dead:
+                    out.append((1, f"{len(dead)} Python user-site director"
+                                   f"{'y' if len(dead) == 1 else 'ies'} not scanned"))
+            for f in rows:
                 sev = _sev(f.get("severity"))
                 tally[sev] = tally.get(sev, 0) + 1
             if tally:

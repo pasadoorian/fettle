@@ -60,7 +60,7 @@ dangling links and links into the directories already scanned are skipped.
 | Subsystem | Contract | Registry |
 | --- | --- | --- |
 | Package supply chain | `SourceProvider`: presence, coverage, examined count, normalized findings | backend `supply_chain_sources()` |
-| System hardening | `AxisResult`: findings, blindness and not-applicable channels | nine `AXIS_NAMES` plus the binary axis |
+| System hardening | `AxisResult`: findings, blindness and not-applicable channels | eleven `AXIS_NAMES` plus the binary axis |
 | System supply chain | checks operate through an injectable `Scan` | `secure.audit.CATEGORIES` |
 | Security advisories | distro providers and OSV language inventories; SQLite cache | `advisories/check.py` |
 | Compromise indicators | groups report anomalies, startup inventory and drift | `compromise/audit.py` |

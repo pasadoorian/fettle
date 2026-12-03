@@ -180,8 +180,9 @@ def test_check_run_writes_report(tmp_path, capsys):
     assert "NOT covered by the arch tracker" in out and "yay" in out
     d = tmp_path / ".fettle/reports/local"
     data = json.loads(list(d.glob("advisory-check-*.json"))[0].read_text())["data"]
-    assert data["counts"] == {"pending": 1, "fixed_available": 1,
-                              "pending_occurrences": 1, "fixed_available_occurrences": 1}
+    assert data["counts"] == {"pending": 1, "fixed_available": 1, "tracker_stale": 0,
+                              "pending_occurrences": 1, "fixed_available_occurrences": 1,
+                              "tracker_stale_occurrences": 0}
     assert data["uncovered"]["arch"] == ["yay", "some-git"]
 
 
@@ -721,8 +722,9 @@ def test_render_lists_environments_and_reports_occurrences():
     assert "28 occurrences across 28 environment(s)" in text     # nothing vanished
     assert "in 28 environments: env0 (1.0)" in text
     assert "(+18 more)" in text                                   # 10 shown, rest summarized
-    assert data["counts"] == {"pending": 0, "fixed_available": 1,
-                              "pending_occurrences": 0, "fixed_available_occurrences": 28}
+    assert data["counts"] == {"pending": 0, "fixed_available": 1, "tracker_stale": 0,
+                              "pending_occurrences": 0, "fixed_available_occurrences": 28,
+                              "tracker_stale_occurrences": 0}
     assert len(data["findings"]) == 28            # JSON keeps every occurrence
 
 
@@ -973,3 +975,100 @@ def test_update_with_no_provider_is_not_a_success(tmp_path, monkeypatch, capsys)
     chk.update(ctx)
     ctx.output.print_summary()
     assert "NOT refreshed" in capsys.readouterr().out
+
+
+# -- stale tracker rows (2026-12 review) -------------------------------------
+# Measured on a Manjaro host: 32 "vulnerable, no fix released" rows whose tracker group
+# named an affected version older than the installed one (pam 1.7.3 vs 1.7.0, grub
+# 2:2.16-4 vs 2:2.06-5). They were the top section of the report and none was news.
+def _vc(a, b):
+    """A tiny vercmp for the test: compares dotted integers, ignores everything else."""
+    def key(v):
+        return [int(x) for x in v.replace("-", ".").split(".") if x.isdigit()]
+    return (key(a) > key(b)) - (key(a) < key(b))
+
+
+def test_classify_open_group_older_than_installed_is_stale():
+    src = ArchAdvisorySource()
+    src._vercmp = _vc
+    assert src._classify("1.7.3", "Vulnerable", None, "1.7.0") == (base.TRACKER_STALE, None)
+
+
+def test_classify_open_group_at_or_below_affected_stays_pending():
+    src = ArchAdvisorySource()
+    src._vercmp = _vc
+    # installed IS the affected version: genuinely unfixed
+    assert src._classify("1.7.0", "Vulnerable", None, "1.7.0") == (base.PENDING_FIX, None)
+    # installed is older than the affected version: still exposed
+    assert src._classify("1.6.0", "Vulnerable", None, "1.7.0") == (base.PENDING_FIX, None)
+
+
+def test_classify_open_group_without_affected_or_comparison_stays_pending():
+    """Not being able to compare must never downgrade a finding."""
+    src = ArchAdvisorySource()
+    src._vercmp = lambda a, b: None
+    assert src._classify("2", "Vulnerable", None, "1") == (base.PENDING_FIX, None)
+    assert ArchAdvisorySource()._classify("2", "Vulnerable", None) == (base.PENDING_FIX, None)
+
+
+def _stale(pkg="pam", sev="Critical"):
+    return base.AdvisoryFinding(source="arch", package=pkg, installed_version="1.7.3",
+                                status=base.TRACKER_STALE, severity=sev,
+                                cves=["CVE-1"], group_id="AVG-9", url="http://t/AVG-9",
+                                affected_version="1.7.0")
+
+
+def test_render_keeps_stale_rows_out_of_pending_and_out_of_fix_available():
+    pend = base.AdvisoryFinding(source="arch", package="djvulibre", installed_version="3.5-1",
+                                status=base.PENDING_FIX, severity="High", cves=["CVE-2"])
+    lines, data = check._render([pend, _stale()], {}, False, ["arch"])
+    text = "\n".join(lines)
+    assert data["counts"]["pending"] == 1
+    assert data["counts"]["fixed_available"] == 0
+    assert data["counts"]["tracker_stale"] == 1
+    # the row is shown, with the reason, under its own heading
+    head = text.index("Open tracker entries naming an older version")
+    assert "arch/pam 1.7.3" in text[head:] and "affected 1.7.0" in text[head:]
+    assert "arch/pam" not in text[:head]
+    assert data["findings"][1]["affected_version"] == "1.7.0"
+
+
+class _StaleOnlyProvider(_StubProvider):
+    def findings(self, ctx, conn):
+        return [_stale()]
+
+
+def test_stale_only_is_a_warning_not_a_clean_result_and_not_a_critical_fix(tmp_path):
+    """The group is still open and records no fix. arch-audit counts it against every
+    installed version, and a pkgrel-only rebuild lands here with the code unchanged, so
+    "nothing known-vulnerable" under a green tick was a claim the tracker never made.
+    It is a warning: it does not fail a sweep, and it is not a Critical with a fix."""
+    ctx = _ctx(tmp_path)
+    with patch("fettle.advisories.check._providers", lambda: [_StaleOnlyProvider()]):
+        check.run(ctx)
+    out = ctx.output
+    assert not out._failures
+    assert not any("nothing known-vulnerable" in s for s in out._summary)
+    line = " ".join(out._warnings)
+    assert "1 open tracker entry names an older version" in line
+    assert "is not known" in line and "CRITICAL" not in line
+
+
+def test_the_pre_update_note_mentions_open_tracker_entries(tmp_path, capsys):
+    """They used to be dropped from the note entirely."""
+    _note(tmp_path, [_stale()])
+    out = capsys.readouterr().out
+    assert "1 open tracker entry for older versions" in out
+    assert "known-vulnerable" not in out            # not counted as a known CVE
+
+
+def test_the_dashboard_counts_open_tracker_entries_apart_from_known_cves():
+    from fettle import htmlreport
+    host = {"reports": [{"tool": "advisory-check", "timestamp": "20261202-120000",
+                         "data": {"findings": [base.advisory_to_dict(_stale())],
+                                  "dead_user_sites": [{"path": "~/.local/lib/python3.10",
+                                                       "packages": 4}]}}]}
+    lines = [t for _r, t in htmlreport._host_problems(host, stale_days=10_000)]
+    assert "1 open tracker entry for older versions, fix not recorded" in lines
+    assert "1 Python user-site directory not scanned" in lines
+    assert not any("known CVE" in t for t in lines)

@@ -42,6 +42,15 @@ DIR_FORM = """\
 """
 
 
+def _stock_dirs(root: Path, *, motd=True) -> None:
+    """The startup directories a stock host has. The axis recommends a watch only for a
+    directory that exists, so a fake root has to have them."""
+    for d in ("etc/systemd/system", "usr/lib/systemd/system", "etc/init.d"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    if motd:
+        (root / "etc/update-motd.d").mkdir(parents=True, exist_ok=True)
+
+
 class _Backend:
     def __init__(self, name="arch"):
         self.name = name
@@ -232,6 +241,7 @@ def test_no_rules_loaded_on_a_running_auditd_reports_the_missing_paths(tmp_path,
     rules". Fires at Low deliberately, the same way the AppArmor axis fires on a stock
     Debian: the host really is in this state and there is a specific thing to do."""
     _rules(tmp_path, "audit.rules", "-D\n-b 8192\n-f 1\n")
+    _stock_dirs(tmp_path)
     cmd(_Cmd(listing="No rules\n"))
     res = auditing.run(_Backend("rhel"), _ctx(tmp_path))
     assert [f.check for f in res.findings] == ["auditd-startup-paths-unwatched"]
@@ -244,6 +254,7 @@ def test_the_suggested_rule_uses_the_form_auditctl_does_not_call_slow(tmp_path, 
     Suggesting the slow form would be telling the reader to do the thing the tool warns
     about, which was caught by running it rather than by reading the manual."""
     _rules(tmp_path, "audit.rules", "-D\n")
+    _stock_dirs(tmp_path)
     cmd(_Cmd(listing="No rules\n"))
     res = auditing.run(_Backend("rhel"), _ctx(tmp_path))
     fix = res.findings[0].fix
@@ -255,6 +266,7 @@ def test_partially_watched_reports_only_what_is_missing(tmp_path, cmd):
     """Verified live: three watches loaded on fettle-alma9 produced "watching 3 path(s)"
     and one missing location, not four."""
     _rules(tmp_path, "audit.rules", "-D\n")
+    _stock_dirs(tmp_path)
     cmd(_Cmd(listing=REAL_AUDITCTL_L))
     res = auditing.run(_Backend("rhel"), _ctx(tmp_path))
     assert len(res.findings) == 1
@@ -294,3 +306,75 @@ def test_configured_watches_counts_both_spellings(tmp_path):
     _rules(tmp_path, "a.rules", "-w /etc/init.d -p wa -k x\n# comment\n")
     _rules(tmp_path, "b.rules", "-a always,exit -F dir=/etc/systemd/system/ -F perm=wa\n")
     assert auditing.configured_watches(tmp_path) == 2
+
+
+
+# ---------------------------------------------------- 2026-12 review: fettle's own mistakes
+def test_a_directory_that_does_not_exist_is_not_recommended(tmp_path, cmd):
+    """Measured on a Manjaro host: fettle said to watch /etc/update-motd.d, a Debian
+    directory that is not there. A rule for a path that does not exist makes the load
+    fail, which is the failure that host already had."""
+    _rules(tmp_path, "audit.rules", "-D\n")
+    _stock_dirs(tmp_path, motd=False)
+    cmd(_Cmd(listing=REAL_AUDITCTL_L))                # three of the four are watched
+    res = auditing.run(_Backend("arch"), _ctx(tmp_path))
+    assert res.findings == []
+
+
+def test_a_run_directory_is_never_recommended_even_when_it_exists(tmp_path, cmd):
+    """/run/motd.d exists once the machine is up and does not when audit-rules runs, so
+    a watch on it is exactly what fails at boot."""
+    _rules(tmp_path, "audit.rules", "-D\n")
+    _stock_dirs(tmp_path, motd=False)
+    (tmp_path / "run/motd.d").mkdir(parents=True)
+    cmd(_Cmd(listing=REAL_AUDITCTL_L))
+    assert auditing.run(_Backend("arch"), _ctx(tmp_path)).findings == []
+
+
+def test_nothing_existing_under_the_root_means_nothing_to_recommend():
+    root = Path("/nonexistent-root-for-test")
+    assert auditing._missing(set(), root) == []       # nothing exists -> nothing to say
+
+
+class _FailedRules(_Cmd):
+    JOURNAL = ("augenrules: /usr/bin/augenrules: No change\n"
+               "augenrules: Error sending add rule data request (No such file or directory)\n"
+               "augenrules: There was an error in line 8 of /etc/audit/audit.rules\n")
+
+    def run(self, argv, capture=False, timeout=None, **kw):
+        class P:
+            returncode, stderr = 0, ""
+        p = P()
+        if argv[:2] == ["systemctl", "is-failed"]:
+            p.stdout = "failed\n"
+        elif argv[0] == "journalctl":
+            p.stdout = self.JOURNAL
+        else:
+            return super().run(argv, capture=capture, timeout=timeout, **kw)
+        return p
+
+
+def test_a_failed_audit_rules_service_is_reported_as_the_reason(tmp_path, cmd):
+    """Same host: audit-rules.service failed on line 8 of audit.rules, auditd stayed up,
+    and `auditctl -l` showed 3 paths against 7 written."""
+    _rules(tmp_path, "50-persistence.rules", "-w /etc/a -p wa\n" * 7)
+    _stock_dirs(tmp_path)
+    cmd(_FailedRules(tools=("auditctl", "systemctl", "journalctl"),
+                     listing=REAL_AUDITCTL_L))
+    res = auditing.run(_Backend("arch"), _ctx(tmp_path))
+    assert [f.check for f in res.findings] == ["auditd-rules-failed-to-load"]
+    f = res.findings[0]
+    assert f.severity == MEDIUM
+    assert "7 watch directive(s) are written" in f.detail
+    assert "watching 3 path(s)" in f.detail
+    assert "error in line 8 of /etc/audit/audit.rules" in f.detail
+    assert "/etc/update-motd.d" in f.detail                     # the consequence
+    assert "auditctl -R" in f.fix and "-F dir=" not in f.fix    # not "add more rules"
+
+
+def test_a_failed_service_without_journal_access_still_reports(tmp_path, cmd):
+    _rules(tmp_path, "audit.rules", "-D\n")
+    cmd(_FailedRules(tools=("auditctl", "systemctl"), listing=REAL_AUDITCTL_L))
+    res = auditing.run(_Backend("arch"), _ctx(tmp_path))
+    assert [f.check for f in res.findings] == ["auditd-rules-failed-to-load"]
+    assert "The journal says" not in res.findings[0].detail
