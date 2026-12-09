@@ -35,6 +35,7 @@ TITLES = {
     "sys_audit": "System & firmware security audit",
     "advisory_check": "Security advisories (CVEs)",
     "compromise_check": "Compromise indicators",
+    "keyring_audit": "Desktop keyring (Secret Service)",
 }
 
 
@@ -435,6 +436,7 @@ HANDLERS = {
     "sys_audit": lambda b, c: _sys_audit(c),
     "advisory_check": lambda b, c: _advisory_check(c),
     "compromise_check": lambda b, c: _compromise_check(b, c),
+    "keyring_audit": lambda b, c: _keyring_audit(b, c),
 }
 
 
@@ -510,6 +512,11 @@ def _aur_audit(ctx: "Context") -> None:
 def _compromise_check(backend: "PackageBackend", ctx: "Context") -> None:
     from .compromise import audit
     audit.run(backend, ctx)
+
+
+def _keyring_audit(backend: "PackageBackend", ctx: "Context"):
+    from .keyring import audit
+    return audit.run(backend, ctx)
 
 
 def _unreported_failures(ctx: "Context", failed: list[str]) -> None:

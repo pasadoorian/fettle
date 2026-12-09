@@ -147,7 +147,7 @@ def _valid_payload(data: dict) -> bool:
         return False
     if "text" in data and not isinstance(data["text"], str):
         return False
-    for key in ("findings", "axes", "groups"):
+    for key in ("findings", "axes", "groups", "items", "collections"):
         rows = data.get(key)
         if rows is None:
             continue
@@ -753,7 +753,57 @@ def _render_advisories(data: dict) -> str:
     return "".join(out)
 
 
+def _render_keyring(data: dict) -> str:
+    """The desktop keyring inventory. Every value is escaped: labels and the kept
+    attribute values were chosen by applications, and a remote host's report is stored
+    byte for byte."""
+    items = [i for i in (data.get("items") or []) if isinstance(i, dict)]
+    prov = data.get("provider") if isinstance(data.get("provider"), dict) else {}
+    out = [f'<p class=muted>Provider: {_esc(str(prov.get("name", "")))}. Metadata only; '
+           'no secret value was requested.</p>']
+    cols = [c for c in (data.get("collections") or []) if isinstance(c, dict)]
+    if cols:
+        out.append("<p>" + ", ".join(
+            f'{_esc(str(c.get("label", "")))}: {_esc(str(c.get("items", "")))} item(s)'
+            + (" <strong>(locked, not read)</strong>" if c.get("locked") is True else "")
+            for c in cols) + "</p>")
+
+    def row(i: dict) -> str:
+        attrs = i.get("attributes") if isinstance(i.get("attributes"), dict) else {}
+        shown = ", ".join(f"{_esc(str(k))}={_esc(str(v))}" for k, v in attrs.items())
+        hidden = i.get("hidden_attributes")
+        if isinstance(hidden, int) and hidden:
+            shown += f" <span class=muted>(+{hidden} hidden)</span>"
+        sel = i.get("selector") if isinstance(i.get("selector"), list) else []
+        cmd = (f'<br><code>secret-tool clear {_esc(" ".join(map(str, sel)))}</code>'
+               if len(sel) == 2 else "")
+        return (f'<tr><td>{_esc(str(i.get("collection", "")))}</td>'
+                f'<td>{_esc(str(i.get("label", "")))}</td><td>{shown}</td>'
+                f'<td>{_esc(str(i.get("app", "")))}</td>'
+                f'<td class=muted>{_esc(str(i.get("evidence", "")))}{cmd}</td></tr>')
+
+    head = ('<table><tr><th>collection</th><th>label</th><th>attributes</th>'
+            '<th>application</th><th></th></tr>')
+    for status, title in (("review", "Applications not found installed"),
+                          ("unknown", "Undetermined")):
+        rows = [i for i in items if i.get("status") == status]
+        if rows:
+            out.append(f"<p><strong>{title}</strong> ({len(rows)})</p>"
+                       + head + "".join(row(i) for i in rows) + "</table>")
+    cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+    for nc in cov.get("not_checked") or []:
+        if isinstance(nc, dict):
+            out.append(f'<div class="muted">? {_esc(str(nc.get("what", "")))}: '
+                       f'{_esc(str(nc.get("why", "")))}</div>')
+    rest = [i for i in items if i.get("status") not in ("review", "unknown")]
+    if rest:
+        out.append(f"<details><summary>all other items ({len(rest)})</summary>"
+                   + head + "".join(row(i) for i in rest) + "</table></details>")
+    return "".join(out)
+
+
 _RENDERERS = {
+    "keyring-audit": _render_keyring,
     "hardening-audit": _render_hardening,
     # Reports written before v0.73.0 are on disk forever and must still render.
     "pkg-audit": _render_findings, "aur-ioc-scan": _render_findings,  # stale-flag-ok
@@ -820,6 +870,11 @@ def _is_empty(entry: dict) -> bool:
         return not (_axis_findings(data)
                     or any(a.get("not_checked") or a.get("not_applicable")
                            for a in _axis_list(data)))
+    if tool == "keyring-audit":
+        cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+        return not (any(isinstance(i, dict) and i.get("status") in ("review", "unknown")
+                        for i in data.get("items") or [])
+                    or cov.get("not_checked"))
     if tool == "advisory-check":
         # The uncovered list is not decoration: it is the tracker saying which
         # packages it cannot see at all. A host with no tracked CVEs and 77 untracked
@@ -859,6 +914,7 @@ _SECTION_LABELS = {
     "upgrade-check": "AI Upgrade Check",
     "sys-audit": "System Security Scan",
     "compromise-check": "Compromise Indicators",
+    "keyring-audit": "Desktop Keyring",
     "advisory-check": "Security Advisories",
     "run-log": "Session Transcripts",
     "group-run": "Group Orchestration",
@@ -1109,6 +1165,15 @@ def _host_problems(host: dict, *, stale_days: int, now=None) -> list[tuple[int, 
             unseen = sum(len(a.get("not_checked") or []) for a in _axis_list(data))
             if unseen and not found:
                 out.append((1, f"{unseen} compromise check(s) could not look"))
+        elif tool == "keyring-audit":
+            counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
+            n = counts.get("review")
+            if type(n) is int and n > 0:
+                out.append((2, f"{n} keyring item{'s' if n != 1 else ''} for applications "
+                               "not found installed"))
+            cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+            if cov.get("complete") is False:
+                out.append((1, "desktop keyring not fully read"))
         elif tool in ("sys-audit", "pkg-integrity"):
             counts = data.get("level_counts") or {}
             label = "firmware/boot" if tool == "sys-audit" else "package file integrity"
