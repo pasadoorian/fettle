@@ -37,7 +37,9 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "fettle"
 # generalisation above ("a yes/no question about current state" vs "a graded
 # inventory") was checked against all eleven existing names and fits every one, so the
 # rule got wider rather than the name getting worse.
-AUDITS = {"pkg_audit", "aur_audit", "sys_audit", "hardening_audit"}
+# `keyring_audit` is an inventory of what you have, graded by whether each entry's
+# application is still installed, so it takes -audit.
+AUDITS = {"pkg_audit", "aur_audit", "sys_audit", "hardening_audit", "keyring_audit"}
 CHECKS = {"rebuild_check", "python_rebuild_check", "advisory_check", "firmware_check",
           "compromise_check"}
 

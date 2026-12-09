@@ -130,6 +130,16 @@ Left open:
 | REV-21 | Open, Low: the chipsec module hint globs four module directories and misses akmods' `extra/<module>/` and in-tree builds; an unreadable osrelease still names a kernel. | Glob recursively under `/lib/modules/*/` and say "unknown kernel" when osrelease is unreadable. |
 | REV-22 | Open, Low: the auditing axis treats a `systemctl is-failed` that cannot answer as "not failed". It never renders clean on its own, but the reason is lost. | Record a blind note when systemctl gives no state. |
 
+## keyring-audit (1.24.0)
+
+| ID | Status and reason | Recommended next step |
+| --- | --- | --- |
+| KEY-01 | Open: KWallet and KeePassXC have not been run; only GNOME Keyring was available. | Run [K6](qa/keyring-audit.md) on a KDE host and with KeePassXC's Secret Service enabled; check provider naming and per-entry locking. |
+| KEY-02 | Open: `sudo fettle -K` (root, dropping to the invoking user's session bus) and a run over `fettle remote` were not run live; the argv is unit-tested. | Run both on a lab desktop and record the result in K4. |
+| KEY-03 | Limitation: a secret written as plain words in an item label cannot be told from a name. Token-shaped strings and values after `password:`/`token=` are redacted. | Collect real labels from more hosts before widening the filter; never print labels in fixtures. |
+| KEY-04 | Limitation: AppImage, Wine and portable installations may not be recognised, so their entries can be listed for review while the application is in use. The wording says "not found", never "removed". | Add evidence sources only with a measured false-review case. |
+| KEY-05 | Deferred by decision: no deletion mode. Removal is left to the keyring manager or a printed `secret-tool clear` command. | Revisit only with per-item confirmation and a backup step, as its own reviewed change. |
+
 Do not bulk-close these entries because unit tests pass. Prioritize ADV-01, REM-01
 and AUTO-01/02 for a subsequent correctness pass; retain broader registry, output and
 history redesigns as explicit projects with their own acceptance criteria.

@@ -9,6 +9,42 @@
 
 All notable changes to fettle are recorded here. Newest first.
 
+## [1.24.0] what the desktop keyring holds, and which entries outlived their app
+
+A new action, `keyring-audit` (`-K`), answers what is stored in the desktop keyring
+without printing a secret. It reads the freedesktop Secret Service on your session bus
+(GNOME Keyring, KWallet, KeePassXC) and lists each collection, the item labels, the
+application each item names and its username, and which items belong to an application
+that was not found installed. It deletes nothing, and it runs only when you ask for it:
+it is in neither the default set nor `--everything`, because a scheduled or remote run
+usually has no desktop session to read.
+
+- **No secret is requested.** fettle asks the Secret Service for item properties with
+  `busctl` and nothing else; `GetSecret`, `SearchItems`, `Unlock` and `Delete` are refused
+  in code. A locked collection is reported as not checked, never unlocked, and a keyring
+  service that is not running is not started. No new dependency: `busctl` ships with
+  systemd.
+- **Only named attributes are shown.** `application`, `app`, `app_id`, `service`,
+  `username`, `user`, `account` and `xdg:schema` are printed; every other attribute is
+  counted. Labels are shown with token-shaped strings and anything after `password:` or
+  `token=` replaced by `[redacted]`. A live check with a fake secret stored in the secret,
+  a password attribute and two labels found it nowhere in the terminal, reports, run logs
+  or dashboard; the first version let the label case into a saved report, and the filter
+  was tightened before release.
+- **"Not found installed", not "removed".** An application is looked for among packages,
+  Flatpak and snap installs, desktop files and programs. On the reference desktop 12 of
+  the 13 application names in its keyring matched, and the one that did not was an
+  application that had been uninstalled. If the package database cannot be listed,
+  nothing is suggested for removal.
+- **Removal guidance, not removal.** For each entry to review, fettle names the keyring
+  manager to use (Seahorse, KWalletManager, KeePassXC), how to back up first, and a
+  `secret-tool clear` command when exactly one entry matches it. It warns never to
+  preview with `secret-tool search`, which prints secrets, and names the Electron
+  "Safe Storage" keys of installed applications as entries not to delete.
+
+Not yet run on KWallet or KeePassXC, as root with `sudo`, or over `fettle remote`; see
+KEY-01 to KEY-05 in the [issue index](docs/issues.md).
+
 ## [1.23.0] reports that misread one host, and six checks fettle did not have
 
 A hand review of one Manjaro workstation's `fettle --everything` output (2026-12-02) found

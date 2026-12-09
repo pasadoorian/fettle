@@ -34,3 +34,11 @@ of the wiki would otherwise get wrong.
 | [Configuration and reporting](https://github.com/pasadoorian/fettle/wiki/Configuration-and-reporting) / storage | Files under `~/.fettle` and `~/.cache/fettle` are written with the invoking user's identity even under sudo. A `[reports] dir` the user cannot write now fails with a warning instead of being written as root. | [architecture](architecture.md) |
 | [Configuration and reporting](https://github.com/pasadoorian/fettle/wiki/Configuration-and-reporting) / web UI | The ad-hoc host box refuses option-like and whitespace targets. Opening the UI from another site or an extension is refused by the 1.21.0 origin guard; type or bookmark the address. | [verification](maintenance-verification.md) |
 | Compromise check (the README links no wiki page for it yet) / persistence and kernel groups | Symlinked startup files are judged by their target, so `systemctl link` units (for example Nix's `nix-daemon`) now appear as unowned units. hidepid makes the unprivileged hidden-process comparison blind; EL's grub2 layout is read. | [issues](issues.md) CMP-01 |
+
+## 1.24.0
+
+Prepared 2026-12-09. The wiki was not edited.
+
+| Wiki page / section | Required correction | Repository reference |
+| --- | --- | --- |
+| [Reference](https://github.com/pasadoorian/fettle/wiki/Reference) / actions | New action `keyring-audit` (`-K`): reads the desktop Secret Service metadata, never secret values; lists entries whose application was not found installed, with removal guidance; deletes nothing. Not in the default set or `--everything`. | [README](../README.md#desktop-keyring-audit), [QA](qa/keyring-audit.md) |

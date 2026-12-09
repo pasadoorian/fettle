@@ -68,6 +68,10 @@ AUDIT_ACTIONS = [
     # question from -H, which is why it is a different action: -H asks whether the
     # system is CONFIGURED safely, -M asks whether something is ALREADY HERE.
     (("-M", "--compromise-check"), "compromise_check"),
+    # -K for Keyring. Explicit only: it reads the desktop session's keyring, which a
+    # headless or scheduled run usually cannot reach, so it is in neither the default
+    # set nor --everything (see EVERYTHING_ACTIONS).
+    (("-K", "--keyring-audit"), "keyring_audit"),
 ]
 # Pipeline actions with no flag of their own: each already has a subcommand
 # (`fettle sys-audit`, `fettle advisory-check`), and they became pipeline actions so
@@ -106,6 +110,10 @@ PIPELINE_ONLY_ACTIONS = {"sys_audit"}
 # The remaining audits are genuinely order-independent, but pkg-audit and aur-audit are
 # kept adjacent: both query the AUR RPC, and the second benefits from the first's
 # TTL-cached fetch.
+#
+# keyring_audit is absent too: it reads the desktop session's keyring, so an unattended
+# run (cron, ssh, a VM) reports it blind every time, and a sweep that is red for that
+# reason stops being read. It is one flag away (-K).
 #
 # Two actions are deliberately absent. `kernel` can remove your ability to boot and is
 # excluded from the default set for that reason; `container_update` pulls images over
@@ -180,7 +188,8 @@ REMOTE_FLAGS = ("-h", "--help", "--ssh-arg", "--no-config")
 # Actions that never MUTATE the system.
 READ_ONLY_ACTIONS = {"pkg_audit", "aur_audit", "config_drift",
                      "auto_updates", "hardening_audit", "pkg_integrity",
-                     "advisory_check", "sys_audit", "compromise_check"}
+                     "advisory_check", "sys_audit", "compromise_check",
+                     "keyring_audit"}
 
 # "Read-only" and "needs no root" are different questions, and they come apart in
 # BOTH directions. Each exception is listed rather than derived, because assuming
@@ -253,6 +262,10 @@ ACTION_HELP = {
                       "fix you have not applied and (the distinctive part) those with "
                       "no fix released yet -> ~/.fettle/reports/",
     "pkg_integrity": "do installed files still match what the package shipped? (paccheck/debsums/rpm -Va) -> ~/.fettle/reports/",
+    "keyring_audit": "what is in your desktop keyring (GNOME Keyring, KWallet, "
+                     "KeePassXC): labels, applications and usernames, never secret "
+                     "values; flags entries whose application was not found installed "
+                     "-> ~/.fettle/reports/",
     "compromise_check": "is something ALREADY here? persistence no package installed, "
                         "loader and kernel tampering, processes running from memory. "
                         "Reports anomalies to investigate, never fixes -> "
