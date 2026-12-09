@@ -1,6 +1,6 @@
 # Architecture and contributor contracts
 
-Current for 1.22.0. The CLI uses Python 3.11+ and the standard library. Optional
+Current for 1.24.0. The CLI uses Python 3.11+ and the standard library. Optional
 NiceGUI/FastAPI imports stay under `fettle/web/`; importing the CLI or building a
 remote zipapp must not require the web extra. Development and build environments
 use [reviewed constraints](dependencies.md).
@@ -51,6 +51,12 @@ exception sets, and backend `extra_no_root` determine lazy elevation. Audits may
 need root to see other processes or system files; per-user packages must still be
 queried as the invoking user. Use `util.invoking_user_home`, not root's home under sudo.
 Compromise checks report anomalies and preserve evidence; they never offer remediation.
+The keyring audit is metadata-only by construction: `keyring/busctl.py` may call only
+`NameHasOwner`, `ListActivatableNames`, `GetConnectionUnixProcessID` and
+`Properties.GetAll`, and refuses anything else, so `GetSecret`, `SearchItems`, `Unlock`
+and `Delete` are unreachable. Attribute values outside `model.SAFE_KEYS` are counted,
+never stored; every kept string passes through `model.clean`. It never starts or unlocks
+a provider, and it runs `busctl` as the invoking user with their session restored.
 Startup files reached through a symlink are judged by their target
 (`compromise.followed_file`), resolved inside the examined root; only `/dev/null` masks,
 dangling links and links into the directories already scanned are skipped.
@@ -64,6 +70,7 @@ dangling links and links into the directories already scanned are skipped.
 | System supply chain | checks operate through an injectable `Scan` | `secure.audit.CATEGORIES` |
 | Security advisories | distro providers and OSV language inventories; SQLite cache | `advisories/check.py` |
 | Compromise indicators | groups report anomalies, startup inventory and drift | `compromise/audit.py` |
+| Desktop keyring | Secret Service metadata over `busctl`; sanitized `Item`s classified present / review / unknown / unattributed | `keyring/audit.py` |
 | AUR build review | bounded static token/header inspection; no execution | one engine in `aur/buildscan.py`, three callers |
 
 Use the existing Critical/High/Medium/Low/Info severity scale. Keep known-malware

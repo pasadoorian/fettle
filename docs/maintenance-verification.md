@@ -90,3 +90,18 @@ warning. The new failed-command rule backed off on any warning, so the failed
 `apt-get autoremove` went unreported. wopr has no dpkg status file, so it passed here.
 Reproduced locally with a fixture status file; the rule now backs off under `--yes`
 only when the handler already added a failure line, and the test uses a scratch root.
+
+## keyring-audit (1.24.0)
+
+Date: 2026-12-09. Branch: `feature/keyring-audit`, from `main` at `0cb057a`. Host: wopr
+(Manjaro, GNOME Keyring, Python 3.14). Full account in [qa/keyring-audit.md](qa/keyring-audit.md).
+
+| Check | Outcome |
+| --- | --- |
+| Reference desktop, unprivileged, `--dry-run` | 3 collections, 50 items read in 0.37 s; 27 for installed applications, 22 naming none, 1 not found (an application that is not installed). No unlock prompt. |
+| Isolated keyring, fake secret | `gnome-keyring-daemon` under `dbus-run-session` with a scratch home and `[reports] dir`. The fake value, stored as the secret of four items, as a `password` attribute and in two labels, was in none of: verbose terminal output, reports, run logs, `report.html`. The first run found it in a saved report, from a label; fixed and pinned by test. |
+| Locked collection | `Lock` on the isolated "Login" collection: its items were not read, it is listed under Not checked, exit 1. |
+| Test artifacts | The first isolated run wrote one keyring-audit report pair and one run-log pair into the real `~/.fettle` (fettle resolves home from the password database, not `$HOME`). Their only secret-shaped content is the fake value, in one label. Later runs used a scratch reports directory. |
+| Suite | 1,962 passed, 6 skipped (optional web); Ruff clean. Optional-web venv: web and keyring tests, 67 passed. |
+
+Not run: KWallet, KeePassXC, `sudo fettle -K`, and a remote run (KEY-01, KEY-02).

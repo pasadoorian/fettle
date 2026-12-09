@@ -186,6 +186,7 @@ Status of each feature's QA pass. `—` = not started.
 | advisory-update | — | [advisory-update.md](advisory-update.md) | **swept — 3 fixed; a failing timer looked healthy** |
 | report | — | [report.md](report.md) | **2 sweeps — 4 fixed + a UX pass; sweep 2 (v1.12.0): a fixed finding never cleared, and run logs alone earned `OK`** |
 | compromise-check | `-M` | [compromise-check.md](compromise-check.md) | **swept at v1.6.1 — 5 findings, all fixed; 2 of them not specific to it** |
+| keyring-audit | `-K` | [keyring-audit.md](keyring-audit.md) | **in progress at v1.24.0: 1 defect found and fixed; KWallet, KeePassXC, root and remote runs open** |
 | web | — | — | **ON HOLD — marked experimental (v0.87.0); the one feature not swept** |
 | remote | — | [remote.md](remote.md) | **swept — 4 fixed, on top of 3 found while sweeping other features** |
 

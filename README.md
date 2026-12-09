@@ -52,6 +52,7 @@ This page is what fettle is, whether it runs on your machine, and how to install
   - [Optional: the prebuilt binary](#optional-the-prebuilt-binary)
   - [Optional: bash completion](#optional-bash-completion)
   - [Optional: yay install-time supply-chain hook (Arch/Manjaro)](#optional-yay-install-time-supply-chain-hook-archmanjaro)
+- [Desktop keyring audit](#desktop-keyring-audit)
 - [Quick start](#quick-start)
 - [Documentation](#documentation)
 - [fettle vs. topgrade](#fettle-vs-topgrade)
@@ -62,7 +63,7 @@ This page is what fettle is, whether it runs on your machine, and how to install
 
 ## What it does
 
-fettle has six feature families.
+fettle has seven feature families.
 
 1. **Maintenance** — update packages, clean caches, prune orphans, check for
    rebuilds/service-restarts, review config-file drift, report whether automatic
@@ -75,15 +76,16 @@ fettle has six feature families.
 3. **System Supply Chain** — *the machine's firmware/boot/hardware posture*:
    Secure Boot, BIOS/UEFI, TPM, Intel ME, CPU microcode, hardware and storage
    firmware. Exposed as `sys-audit`, runnable locally or over SSH.
-4. **System Hardening** — *is this machine configured safely?* Ten independent
+4. **System Hardening** — *is this machine configured safely?* Twelve independent
    axes: were the installed binaries built with the distro's hardening flags, can a
    local user tamper with shared directories, how much of the system can each
    running service reach, are the kernel's runtime protections switched on, what is
    sshd *actually* configured to do, is a firewall both active and filtering, are
    any TLS certificates expired, is AppArmor confining anything or merely
    switched on, what mode SELinux is in, and will a change to the startup
-   locations leave any record at all (`auditing`, experimental). Exposed as
-   `hardening-audit` (`-H`).
+   locations leave any record at all (`auditing`, experimental), what running
+   containers publish and hold (`containers`), and whether a failing RAID array would
+   tell anyone (`storage`). Exposed as `hardening-audit` (`-H`).
 5. **Security advisories** — *is what you have installed known-vulnerable?*
    Per-package CVEs from your distro's own tracker, including the ones you're
    vulnerable to with **no fix released yet**, plus the Python/Node/Rust packages
@@ -100,6 +102,13 @@ fettle has six feature families.
    check here that can see a package-owned file edited in place.
    Exposed as `compromise-check` (`-M`). **It reports anomalies to investigate and
    never a fix** — if a finding is real, running the fix destroys the evidence.
+7. **Desktop keyring**: *what is stored in your keyring, and which entries outlived
+   their application?* Reads the desktop Secret Service (GNOME Keyring, KWallet,
+   KeePassXC) and lists collections, item labels, application names and usernames,
+   **never a secret value**. Entries whose application was not found installed are
+   listed for review, with how to remove them; fettle deletes nothing. Exposed as
+   `keyring-audit` (`-K`), and only when you ask for it. See
+   [Desktop keyring audit](#desktop-keyring-audit) for what it can and cannot tell.
 
 The last two are the pair most easily conflated, and they are separate actions because
 they have different answers: hardening asks whether the machine is **configured** safely,
@@ -112,7 +121,8 @@ code, docs, and CLI:
 (`pkg-audit`); "is the machine's firmware/boot sound?" → **System** (`sys-audit`);
 "is the machine configured safely?" → **Hardening** (`hardening-audit`).
 
-**All six run three ways.** Locally; over SSH against one host or a named group,
+**All seven run three ways**, with one limit: the keyring audit needs a desktop
+session to read, so over SSH it usually reports that it could not look. Locally; over SSH against one host or a named group,
 with nothing installed on the far side — fettle ships itself (`fettle remote`); and
 into a report — every run saves one under `~/.fettle/` with a JSON sibling, and
 `fettle report` builds a multi-host HTML dashboard with a per-host verdict.
@@ -157,10 +167,11 @@ the at-a-glance "will it run on my box" view.
 | Supply-chain audit | `-P` | ● | ● | ● | ✔︎ |
 | System hardening audit | `-H` | ● | ● | ●² | |
 | Compromise indicators | `-M` | ● | ● | ● | ³ |
+| Desktop keyring audit | `-K` | ● | ● | ● | ⁴ |
 | Container image updates | `-C` | ● | ● | ● | |
 | Python rebuild check | `-y` | ● | — | — | ✔︎ |
 | AUR health census | `-A` | ● | — | — | |
-| | | **15/15** | **13/15** | **13/15** | |
+| | | **16/16** | **14/16** | **14/16** | |
 
 The two gaps in this table are the same on Debian and RHEL and are Arch-only by nature — there is no
 AUR elsewhere, and both apt and dnf handle Python interpreter transitions themselves. So
@@ -171,6 +182,8 @@ Arch and Debian do offer removal, because pacman and apt do not.
 ³ Not in the default set — it needs root, and a compromise finding is not something
 to meet in a routine maintenance run. It **is** swept by `--everything`, where it runs
 last: an update removes a vulnerable package and does not remove an implant.
+⁴ Not in the default set or `--everything`: it reads your desktop session's keyring,
+which a scheduled or remote run usually cannot reach, so it would report itself blind.
 ² The binary axis needs `checksec`; its absence does not prevent the other eleven axes
 from running. Availability varies by distro and enabled repositories. Both checksec
 generations are handled: 3.x (Arch) and 2.x (Fedora, Debian, Ubuntu), which share no
@@ -447,6 +460,33 @@ cp ~/src/fettle/contrib/yay-init.lua ~/.config/yay/init.lua
 The hook calls `fettle aur-precheck <pkg>` under the covers; you can run that
 directly too.
 
+## Desktop keyring audit
+
+`fettle -K` reads the Secret Service on your session bus with `busctl`, one
+`Properties.GetAll` per item. That call returns an item's label and attributes and never
+its secret, and it is the only Secret Service method fettle calls: nothing is unlocked,
+read in plaintext or deleted. A locked collection is listed under "Not checked"; unlock it
+in your keyring manager and run it again.
+
+Only these attribute values are shown: `application`, `app`, `app_id`, `service`,
+`username`, `user`, `account` and `xdg:schema`. Every other attribute is counted, not
+printed. Labels are shown, because they are how you find an entry in Seahorse or
+KWalletManager, with token-shaped strings and anything after `password:` or `token=`
+replaced by `[redacted]`. An application can still put a plain-word secret in a label,
+and no filter can tell that apart from an ordinary name.
+
+An entry is listed for review when it names an application that matches no installed
+package, Flatpak, snap, desktop file or program. That is not proof the application is
+gone: an AppImage, a Wine program or a copy in your own directories may not be
+recognised. If the package database cannot be listed, nothing is listed for review.
+
+Electron applications (Chrome, Slack, Discord, VS Code and others) keep an encryption key
+in an entry usually labelled `<App> Safe Storage`. Removing it for an application you
+still use logs you out of it or makes its stored data unreadable, and fettle names those
+entries so you leave them alone. To remove the ones you no longer need, use your keyring
+manager, or `secret-tool clear` with the command fettle prints when exactly one entry
+matches. Never preview with `secret-tool search`: it prints the secret values.
+
 ## Quick start
 
 ```sh
@@ -460,6 +500,7 @@ fettle -A                  # AUR health audit  -> ~/.fettle/reports/
 fettle -P                  # package supply-chain audit -> ~/.fettle/reports/
 fettle -H                  # system hardening audit -> ~/.fettle/reports/
 fettle -M                  # compromise indicators: is something already here?
+fettle -K                  # desktop keyring: labels and apps, never secrets
 fettle -S                  # full security scan (sys-audit --all; self-elevates)
 fettle -U                  # AI: is this upgrade safe? [experimental] (needs API key)
 fettle report              # multi-host HTML dashboard from the saved reports
